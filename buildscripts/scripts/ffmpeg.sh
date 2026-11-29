@@ -1,0 +1,28 @@
+#!/bin/bash -e
+set -o pipefail
+# ffmpeg — port of nix/packages/mk-pkg-ffmpeg/default.nix (6.0, 0.6.6-subx1).
+# The configure flags live verbatim in wrappers/ffmpeg/meson.build
+# (variant=video, flavor=default), driven by Meson's external_project module.
+# Env (from build.sh, sanitized): SRC BUILD PREFIX CROSS_FILE JOBS
+
+mkdir -p "$BUILD"
+meson setup "$BUILD" "$SRC" \
+	--native-file "$NATIVE_FILE" \
+	--cross-file "$CROSS_FILE" \
+	--prefix="$PREFIX" \
+	--wrap-mode=nodownload \
+	-Dvariant=video \
+	-Dflavor=default |
+	tee "$BUILD.configure.log"
+meson compile -vC "$BUILD" "$(basename "$SRC")" -j "$JOBS"
+
+# manual install to preserve symlinks (meson install -C build)
+mkdir -p "$PREFIX"
+cp -R "$BUILD/dist$PREFIX/" "$PREFIX/"
+
+# copy configure.log (meson summary + FFmpeg's own config.log)
+mkdir -p "$PREFIX/share/ffmpeg"
+cp "$BUILD.configure.log" "$PREFIX/share/ffmpeg/configure.log"
+cfg="$(find "$BUILD" -name config.log -path '*ffmpeg*' | head -1)"
+[ -n "$cfg" ] && cp "$cfg" "$PREFIX/share/ffmpeg/ffmpeg-config.log"
+exit 0

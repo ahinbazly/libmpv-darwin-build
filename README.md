@@ -7,87 +7,51 @@ with commercial use for playback, and GPL use for encoding.
 Heavily inspired by [Homebrew](https://github.com/Homebrew/brew) and
 [IINA](https://github.com/iina/iina).
 
-## Setup
+## SubX build (Bash + Meson + Ninja + CMake + Xcode)
 
-- Nix: [nixos.org/download/#nix-install-macos](https://nixos.org/download/#nix-install-macos)
-- Xcode: [./nix/overlays/xcode.md#how-to-store-xcode-and-prevent-to-be-garbage-collected](./nix/overlays/xcode.md#how-to-store-xcode-and-prevent-to-be-garbage-collected)
+The Nix pipeline was replaced by `buildscripts/`, laid out like
+`libmpv-android-video-build`. It produces only the two SubX artifacts:
+`libmpv-xcframeworks_<version>_{ios,macos}-universal-video-default.tar.gz`.
 
-## Build
+### Setup
 
-```shell
-$ echo \"v0.0.1\" > nix/utils/default/version.nix
-$ nix build -v
-$ tree result
-```
-
-<details>
-<summary>result</summary>
+- Xcode 26.1.x (`DEVELOPER_DIR` defaults to `/Applications/Xcode.app/Contents/Developer`)
+- Homebrew `ninja` and `pkgconf`
+- Pinned Meson 1.6.0 and CMake 3.30.5 in a local venv:
 
 ```shell
-├── libmpv-libs_v0.0.1_ios-arm64-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_ios-arm64-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_ios-arm64-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_ios-arm64-video-default.tar.gz
-├── libmpv-libs_v0.0.1_ios-arm64-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_ios-arm64-video-full.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-amd64-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-amd64-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-amd64-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-amd64-video-default.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-amd64-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-amd64-video-full.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-arm64-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-arm64-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-arm64-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-arm64-video-default.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-arm64-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-arm64-video-full.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-universal-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-universal-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-universal-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-universal-video-default.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-universal-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_iossimulator-universal-video-full.tar.gz
-├── libmpv-libs_v0.0.1_macos-amd64-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_macos-amd64-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_macos-amd64-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_macos-amd64-video-default.tar.gz
-├── libmpv-libs_v0.0.1_macos-amd64-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_macos-amd64-video-full.tar.gz
-├── libmpv-libs_v0.0.1_macos-arm64-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_macos-arm64-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_macos-arm64-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_macos-arm64-video-default.tar.gz
-├── libmpv-libs_v0.0.1_macos-arm64-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_macos-arm64-video-full.tar.gz
-├── libmpv-libs_v0.0.1_macos-universal-audio-default.tar.gz
-├── libmpv-libs_v0.0.1_macos-universal-audio-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_macos-universal-audio-full.tar.gz
-├── libmpv-libs_v0.0.1_macos-universal-video-default.tar.gz
-├── libmpv-libs_v0.0.1_macos-universal-video-encodersgpl.tar.gz
-├── libmpv-libs_v0.0.1_macos-universal-video-full.tar.gz
-├── libmpv-xcframeworks_v0.0.1_ios-universal-audio-default.tar.gz
-├── libmpv-xcframeworks_v0.0.1_ios-universal-audio-encodersgpl.tar.gz
-├── libmpv-xcframeworks_v0.0.1_ios-universal-audio-full.tar.gz
-├── libmpv-xcframeworks_v0.0.1_ios-universal-video-default.tar.gz
-├── libmpv-xcframeworks_v0.0.1_ios-universal-video-encodersgpl.tar.gz
-├── libmpv-xcframeworks_v0.0.1_ios-universal-video-full.tar.gz
-├── libmpv-xcframeworks_v0.0.1_macos-universal-audio-default.tar.gz
-├── libmpv-xcframeworks_v0.0.1_macos-universal-audio-encodersgpl.tar.gz
-├── libmpv-xcframeworks_v0.0.1_macos-universal-audio-full.tar.gz
-├── libmpv-xcframeworks_v0.0.1_macos-universal-video-default.tar.gz
-├── libmpv-xcframeworks_v0.0.1_macos-universal-video-encodersgpl.tar.gz
-└── libmpv-xcframeworks_v0.0.1_macos-universal-video-full.tar.gz
+$ cd buildscripts
+$ ./include/host-tools.sh --setup        # PYTHON=python3.13 to override the interpreter
 ```
-</details>
 
-## Build a specific target
+### Build
 
 ```shell
-$ nix flake show
-$ nix build -v .#mk-out-archive-libs-macos-universal-video-default
-$ open result
+$ ./build.sh --target all --version 0.6.6-subx1-bash.1   # all 5 slices + both tarballs
+$ ./build.sh --slice ios-arm64 --skip-bundle             # one slice, no packaging
+$ ./build.sh --slice macos-arm64 --only mpv              # rebuild one package
+$ ./bundle.sh --target ios --version <v>                 # re-package cached builds
+$ ls out/*.tar.gz
 ```
+
+Sources are fetched into `deps/` and checked against the SHA-256 values in
+`include/depinfo.sh`. Builds run under `env -i` with a curated `PATH` and a
+per-package `PKG_CONFIG_LIBDIR`, so Homebrew libraries cannot leak in; each
+package and the final xcframeworks pass `verify/leak_check.py`.
+
+### Verify against a published release
+
+```shell
+$ .venv/bin/python3 verify/parity_audit.py --baseline <published.tar.gz> --new out/<new.tar.gz>
+$ verify/smoke/run_smoke.sh <published-macos.tar.gz> out/<new-macos.tar.gz>
+```
+
+### Release (manual)
+
+CI (`.github/workflows/ci.yaml`) is `workflow_dispatch`-only and never creates
+releases. Tag the commit, push the tag, and attach the two tarballs with
+`gh release create <tag> --prerelease out/*.tar.gz`. Published tags (such as
+`0.6.6-subx1`) are never moved or re-uploaded.
 
 ## Naming convention
 

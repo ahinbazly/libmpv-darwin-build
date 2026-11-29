@@ -1,102 +1,42 @@
 name: ci
 
+# Manual only: tags and releases are created by hand (see buildscripts/), so
+# pushing a tag never starts a run or touches release assets.
 on:
-  pull_request:
-    branches:
-      - main
-  push:
-    tags:
-      - "*"
   workflow_dispatch:
     inputs:
-      logLevel:
-        description: "Log level"
+      version:
+        description: "Archive version string (tarball names only; no release is created)"
         required: true
-        default: "warning"
+        default: "develop"
 
 jobs:
   ci:
     name: ci
-    # macos-13/14 are retired; macos-15 arm64 can be congested — use macos-26 pool.
-    # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
-      - uses: DeterminateSystems/nix-installer-action@v14
-        with:
-          # Match the local Xcode-store build: sandbox on hides the runner Xcode copy.
-          extra-conf: |
-            sandbox = false
-            sandbox-fallback = true
-
-      - name: Nix version
-        run: nix --version
-
-      - name: Show Nix config
-        run: nix config show
-
       - name: Xcode version
-        run: /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version
+        run: xcodebuild -version
 
-      # See ${workspace}/nix/overlays/xcode.md
-      - name: Set up Xcode in Nix store
-        run: |
-          set -euo pipefail
-          XCODE_APP=$(realpath /Applications/Xcode.app)
-          NIX_STORE_PATH=$(nix-store --add-fixed --recursive sha256 "$XCODE_APP")
-          echo "SUBX_XCODE_STORE=$NIX_STORE_PATH" >> "$GITHUB_ENV"
-          mkdir -p "/nix/var/nix/gcroots/per-user/$USER"
-          ln -sf "$NIX_STORE_PATH" "/nix/var/nix/gcroots/per-user/$USER/xcode-ci"
-          nix-store --query --hash "$NIX_STORE_PATH"
+      - name: Host tools
+        run: brew install ninja pkgconf
 
-      - uses: DeterminateSystems/magic-nix-cache-action@v8
+      - name: Set up venv (meson 1.6.0, cmake 3.30.5)
+        working-directory: buildscripts
+        run: PYTHON=python3 ./include/host-tools.sh --setup
 
-      - name: Determine version
-        id: version
-        run: |
-          case "${GITHUB_REF}" in
-          refs/tags/*)
-            VERSION=${GITHUB_REF#refs/tags/}
-            ;;
-          *)
-            VERSION=develop
-            ;;
-          esac
-
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo ${VERSION}
-
-      # SubX only ships the two universal video-default xcframeworks.
-      # --impure is required so nix/overlays/xcode.nix sees SUBX_XCODE_STORE.
       - name: Build
-        run: |
-          set -euo pipefail
-          VERSION=${{ steps.version.outputs.version }}
-          printf '"%s"\n' "$VERSION" > nix/utils/default/version.nix
-          test -n "${SUBX_XCODE_STORE:-}"
-          nix build --impure -L \
-            .#mk-out-archive-xcframeworks-ios-universal-video-default \
-            .#mk-out-archive-xcframeworks-macos-universal-video-default
-          mkdir -p release-assets
-          find result result-1 -name '*.tar.gz' -exec cp {} release-assets/ \;
-          ls -l release-assets
+        working-directory: buildscripts
+        run: ./build.sh --target all --version "${{ inputs.version }}"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
-          path: |
-            release-assets/*.tar.gz
-
-      - name: Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          fail_on_unmatched_files: true
-          files: |
-            release-assets/*.tar.gz
+          path: buildscripts/out/*.tar.gz
