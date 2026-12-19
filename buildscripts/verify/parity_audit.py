@@ -174,7 +174,7 @@ def norm_str(s):
     return s
 
 
-def check_tree(r, broot, nroot):
+def check_tree(r, broot, nroot, allow_ffmpeg_additions=None):
     bx = sorted(p.name for p in broot.glob("*.xcframework"))
     nx = sorted(p.name for p in nroot.glob("*.xcframework"))
     if bx == nx and len(bx) == 18:
@@ -246,10 +246,22 @@ def check_tree(r, broot, nroot):
                 oso_fail.append(f"{rel}[{arch}] N_OSO {bs['oso']} != {ns['oso']}")
             bsyms, nsyms = nm_exports(bb, arch), nm_exports(nb, arch)
             if bsyms != nsyms:
-                sym_fail.append(
-                    f"{rel}[{arch}] -{sorted(bsyms - nsyms)[:5]} +{sorted(nsyms - bsyms)[:5]} "
-                    f"({len(bsyms - nsyms)} missing, {len(nsyms - bsyms)} extra)"
-                )
+                missing_syms = bsyms - nsyms
+                extra_syms = nsyms - bsyms
+                if (
+                    allow_ffmpeg_additions is not None
+                    and not missing_syms
+                    and str(rel).startswith(("Avcodec.xcframework/", "Avformat.xcframework/"))
+                ):
+                    r.note(
+                        "macho.exported_symbols_added",
+                        f"{rel}[{arch}] +{len(extra_syms)} symbols ({sorted(extra_syms)[:5]})",
+                    )
+                else:
+                    sym_fail.append(
+                        f"{rel}[{arch}] -{sorted(missing_syms)[:5]} +{sorted(extra_syms)[:5]} "
+                        f"({len(missing_syms)} missing, {len(extra_syms)} extra)"
+                    )
         if ns.get("signed"):
             for arch in nsl:
                 if not nsl[arch]["signed"]:
@@ -277,7 +289,21 @@ def check_tree(r, broot, nroot):
     str_fail = []
     for k in sorted(set(bstrings) | set(nstrings)):
         if bstrings.get(k) != nstrings.get(k):
-            str_fail.append(f"{k}: {sorted(bstrings.get(k, []))[:3]} != {sorted(nstrings.get(k, []))[:3]}")
+            if k == "ffmpeg_configure" and allow_ffmpeg_additions is not None:
+                btoks = set(" ".join(bstrings.get(k, [])).split())
+                ntoks = set(" ".join(nstrings.get(k, [])).split())
+                removed = sorted(btoks - ntoks)
+                added = sorted(ntoks - btoks)
+                expected_add = sorted(allow_ffmpeg_additions)
+                if not removed and added == expected_add:
+                    r.note("strings.ffmpeg_configure_additions", f"+{len(added)} expected flags verified")
+                else:
+                    str_fail.append(
+                        f"{k}: removed={removed[:5]} unexpected_added={sorted(set(added) - allow_ffmpeg_additions)[:5]} "
+                        f"missing_expected={sorted(allow_ffmpeg_additions - set(added))[:5]}"
+                    )
+            else:
+                str_fail.append(f"{k}: {sorted(bstrings.get(k, []))[:3]} != {sorted(nstrings.get(k, []))[:3]}")
     summary = [sorted(bstrings.get(k, ["?"]))[0] for k in ("mpv_version", "ffmpeg_version")]
     (r.fail if str_fail else r.ok)("strings", " | ".join(str_fail) or
                                    "versions, licenses, FFmpeg configure line identical (paths normalized): "
@@ -295,8 +321,17 @@ def main():
     ap.add_argument("--baseline", required=True)
     ap.add_argument("--new", required=True)
     ap.add_argument("--subx-root", default=os.environ.get("SUBX_ROOT", str(Path.home() / "FlutterProjects/subx_player")))
+    ap.add_argument("--allow-ffmpeg-configure-additions", help="File with expected added FFmpeg configure flags (one per line)")
     ap.add_argument("--json")
     a = ap.parse_args()
+
+    allow_ffmpeg_additions = None
+    if a.allow_ffmpeg_configure_additions:
+        allow_ffmpeg_additions = {
+            ln.strip()
+            for ln in Path(a.allow_ffmpeg_configure_additions).read_text().splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
 
     bm, nm = ARCHIVE_RE.match(Path(a.baseline).name), ARCHIVE_RE.match(Path(a.new).name)
     if not bm or not nm or bm["os"] != nm["os"]:
@@ -308,7 +343,7 @@ def main():
     try:
         (Path(td) / "b").mkdir()
         (Path(td) / "n").mkdir()
-        check_tree(r, extract(a.baseline, Path(td) / "b"), extract(a.new, Path(td) / "n"))
+        check_tree(r, extract(a.baseline, Path(td) / "b"), extract(a.new, Path(td) / "n"), allow_ffmpeg_additions)
         tbs, tns = os.path.getsize(a.baseline), os.path.getsize(a.new)
         r.note("tarball_size", f"{tbs} -> {tns} bytes ({(tns - tbs) / tbs * 100:+.2f}%)")
     finally:

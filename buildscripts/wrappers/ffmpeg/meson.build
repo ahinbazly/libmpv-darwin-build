@@ -100,6 +100,11 @@ audio_default_options = [
     '--enable-decoder=pcm*',
     '--enable-decoder=dsd*',
     '--enable-decoder=dca', # required by dts
+    '--enable-decoder=truehd', # subx2
+    '--enable-decoder=mlp', # subx2
+    '--enable-decoder=adpcm*', # subx2
+    '--enable-decoder=amrnb', # subx2
+    '--enable-decoder=amrwb', # subx2
 
     # parsers   
     '--enable-parser=aac*',
@@ -111,6 +116,8 @@ audio_default_options = [
     '--enable-parser=mpegaudio',
     '--enable-parser=tak',
     '--enable-parser=vorbis',
+    '--enable-parser=mlp', # subx2
+    '--enable-parser=opus', # subx2
 
     # demuxers
     '--enable-demuxer=aac',
@@ -139,6 +146,8 @@ audio_default_options = [
     '--enable-demuxer=dsf',
     '--enable-demuxer=dts',
     '--enable-demuxer=truehd',
+    '--enable-demuxer=dtshd', # subx2 (Android parity)
+    '--enable-demuxer=caf', # subx2
 
     # protocols
     '--enable-protocol=async',
@@ -196,6 +205,12 @@ video_default_options = [
     '--enable-decoder=wmv2', # wmv*
     '--enable-decoder=wmv3', # wmv*
     '--enable-decoder=wmv3image', # wmv*
+    '--enable-decoder=vc1', # subx2
+    '--enable-decoder=vc1image', # subx2
+    '--enable-decoder=prores', # subx2
+    '--enable-decoder=png', # subx2 (zlib via audio_common_options)
+    '--enable-decoder=gif', # subx2
+    '--enable-decoder=webp', # subx2
 
     '--enable-decoder=ssa',
     '--enable-decoder=ass',
@@ -211,6 +226,9 @@ video_default_options = [
     '--enable-decoder=vplayer',
     '--enable-decoder=webvtt',
     '--enable-decoder=movtext',
+    '--enable-decoder=ccaption', # subx2 (lavc name cc_dec)
+    '--enable-decoder=sami', # subx2
+    '--enable-decoder=microdvd', # subx2
 
     # parsers
     '--enable-parser=h263',
@@ -219,6 +237,10 @@ video_default_options = [
     # '--enable-parser=mpeg4', # WARNING: Option --enable-parser=mpeg4 did not match anything
     '--enable-parser=mpeg4video',
     '--enable-parser=mpegvideo',
+    '--enable-parser=vc1', # subx2
+    '--enable-parser=vp8', # subx2
+    '--enable-parser=vp9', # subx2
+    '--enable-parser=av1', # subx2
 
     # demuxers
     '--enable-demuxer=concat',
@@ -242,6 +264,7 @@ video_default_options = [
     '--enable-demuxer=matroska',
     '--enable-demuxer=dash', # --enable-libxml2 required
     '--enable-demuxer=webm_dash_manifest',
+    '--enable-demuxer=gif', # subx2
 
     '--enable-demuxer=ass',
     '--enable-demuxer=srt',
@@ -250,6 +273,12 @@ video_default_options = [
     '--enable-demuxer=subviewer',
     '--enable-demuxer=subviewer1',
     '--enable-demuxer=vplayer',
+    '--enable-demuxer=sup', # subx2
+    '--enable-demuxer=vobsub', # subx2 (selects mpegps, already on)
+    '--enable-demuxer=lrc', # subx2
+    '--enable-demuxer=scc', # subx2
+    '--enable-demuxer=sami', # subx2
+    '--enable-demuxer=microdvd', # subx2
 
     # hwaccels
     '--enable-hwaccel=h263_videotoolbox',

@@ -7,8 +7,18 @@ set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 . ./include/path.sh
 
-[ $# -ge 2 ] || die "usage: run_smoke.sh <baseline-macos.tar.gz> <new-macos.tar.gz> [out-dir]"
-base_tar="$1" new_tar="$2" out="${3:-$OUT_ROOT/smoke}"
+[ $# -ge 2 ] || die "usage: run_smoke.sh <baseline-macos.tar.gz> <new-macos.tar.gz> [--allow-list-additions] [out-dir]"
+base_tar="$1" new_tar="$2"
+shift 2
+allow_list_additions=0
+out="$OUT_ROOT/smoke"
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--allow-list-additions) allow_list_additions=1 ;;
+	*) out="$1" ;;
+	esac
+	shift
+done
 headers="$PREFIX_ROOT/macos-arm64/mpv/include"
 [ -f "$headers/mpv/client.h" ] || die "missing $headers (build macos-arm64 first)"
 arch="$(uname -m)"
@@ -42,7 +52,16 @@ run_one() {
 run_one baseline "$base_tar"
 run_one new "$new_tar"
 
-if diff -u "$out/baseline/output.txt" "$out/new/output.txt" >"$out/ab.diff"; then
+if [ "$allow_list_additions" -eq 1 ]; then
+	grep -Ev '^(decoder-list|lavc-subtitle-decoders|demuxer-lavf-list) ' "$out/baseline/output.txt" >"$out/baseline/output.filtered.txt"
+	grep -Ev '^(decoder-list|lavc-subtitle-decoders|demuxer-lavf-list) ' "$out/new/output.txt" >"$out/new/output.filtered.txt"
+	if diff -u "$out/baseline/output.filtered.txt" "$out/new/output.filtered.txt" >"$out/ab.diff"; then
+		log "A/B (non-list lines): identical ($(wc -l <"$out/new/output.filtered.txt" | tr -d ' ') lines)"
+	else
+		cat "$out/ab.diff" >&2
+		die "A/B (non-list lines): outputs differ (see $out/ab.diff)"
+	fi
+elif diff -u "$out/baseline/output.txt" "$out/new/output.txt" >"$out/ab.diff"; then
 	log "A/B: outputs identical ($(wc -l <"$out/new/output.txt" | tr -d ' ') lines)"
 else
 	cat "$out/ab.diff" >&2
