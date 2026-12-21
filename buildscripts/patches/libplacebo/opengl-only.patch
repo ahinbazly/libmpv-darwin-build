@@ -1,0 +1,12 @@
+The disabled Vulkan backend still builds API stubs that include Vulkan SDK
+headers. The private static OpenGL archive has no consumers of these stubs.
+
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -52,6 +52,4 @@
+     build_deps += vulkan_loader
+     tests += 'vulkan.c'
+   endif
+-else
+-  sources += 'vulkan/stubs.c'
+ endif

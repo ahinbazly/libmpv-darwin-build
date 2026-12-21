@@ -148,6 +148,7 @@ audio_default_options = [
     '--enable-demuxer=truehd',
     '--enable-demuxer=dtshd', # subx2 (Android parity)
     '--enable-demuxer=caf', # subx2
+    '--enable-demuxer=amr',
 
     # protocols
     '--enable-protocol=async',
@@ -175,6 +176,7 @@ audio_default_options = [
     # filters
     '--enable-filter=overlay',
     '--enable-filter=equalizer',
+    '--enable-filter=aresample',
 ]
 
 # https://github.com/media-kit/libmpv-android-video-build/blob/7353af784df9bab3256acd8d90f208024d16ab96/buildscripts/flavors/default.sh
@@ -241,6 +243,7 @@ video_default_options = [
     '--enable-parser=vp8', # subx2
     '--enable-parser=vp9', # subx2
     '--enable-parser=av1', # subx2
+    '--enable-bsf=av1_frame_split', # Retain the FFmpeg 6 implicit selection.
 
     # demuxers
     '--enable-demuxer=concat',
@@ -374,8 +377,9 @@ p = mod.add_project('configure',
         '--ld=@0@'.format(''.join(c.cmd_array())),
         '--pkg-config=@0@'.format(pkg_config.path()),
 
-        '--host-cc=@0@'.format(''.join(c.cmd_array())),
-        '--host-ld=@0@'.format(''.join(c.cmd_array())),
+        # Apple’s driver resolves the native SDK for FFmpeg’s host-only C11 tools.
+        '--host-cc=/usr/bin/cc',
+        '--host-ld=/usr/bin/cc',
 
         '--extra-cflags=@0@'.format(' '.join(c_args)),
         '--extra-cxxflags=@0@'.format(' '.join(cpp_args)),

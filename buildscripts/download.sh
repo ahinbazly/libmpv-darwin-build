@@ -102,6 +102,7 @@ prepare() {
 		[ -f "$dest/3rdparty/glad/glad/__main__.py" ] &&
 			[ -f "$dest/3rdparty/fast_float/include/fast_float/fast_float.h" ] ||
 			die "incomplete libplacebo submodules"
+		apply_patches libplacebo "$dest" opengl-only.patch
 		;;
 	ffmpeg)
 		extract_to "$archive" "$dest"

@@ -39,20 +39,35 @@ def binary_path(framework):
 
 
 def architectures(binary):
-    out = subprocess.run(["file", binary], capture_output=True, text=True).stdout
-    return [a for a in ("arm64", "x86_64") if a in out]
+    archs = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+    if not archs or not set(archs) <= {"arm64", "x86_64"}:
+        raise ValueError(f"Unsupported architectures for {binary}: {archs}")
+    return sorted(archs)
 
 
 def platform_and_variant(binary, archs):
+    modern = {
+        "IOS": ("ios", None),
+        "IOSSIMULATOR": ("ios", "simulator"),
+        "MACOS": ("macos", None),
+    }
+    platforms = set()
     for arch in archs:
-        out = subprocess.run(["vtool", "-arch", arch, "-show-build", binary], capture_output=True, text=True).stdout
-        if "IOSSIMULATOR" in out or ("LC_VERSION_MIN_IPHONEOS" in out and arch == "x86_64"):
-            return "ios", "simulator"
-        if "LC_VERSION_MIN_IPHONEOS" in out and arch == "arm64":
-            return "ios", None
-        if "LC_VERSION_MIN_MACOSX" in out or "MACOS" in out:
-            return "macos", None
-    return "unknown", None
+        out = subprocess.check_output(["vtool", "-arch", arch, "-show-build", binary], text=True)
+        fields = [line.split() for line in out.splitlines()]
+        commands = [f[1] for f in fields if len(f) == 2 and f[0] == "cmd"]
+        tokens = [f[1] for f in fields if len(f) == 2 and f[0] == "platform"]
+        if commands == ["LC_BUILD_VERSION"] and len(tokens) == 1 and tokens[0] in modern:
+            platforms.add(modern[tokens[0]])
+        elif commands == ["LC_VERSION_MIN_IPHONEOS"] and not tokens:
+            platforms.add(("ios", "simulator" if arch == "x86_64" else None))
+        elif commands == ["LC_VERSION_MIN_MACOSX"] and not tokens:
+            platforms.add(("macos", None))
+        else:
+            raise ValueError(f"Unknown or ambiguous platform for {binary} ({arch}): {commands} {tokens}")
+    if len(platforms) != 1:
+        raise ValueError(f"Inconsistent platforms for {binary}: {platforms}")
+    return platforms.pop()
 
 
 def identifier(info):
@@ -77,11 +92,16 @@ def main():
         platform, variant = platform_and_variant(b, archs)
         infos.append({"path": fw, "architectures": archs, "platform": platform, "variant": variant})
 
+    identifiers = set()
     libraries = []
     for info in infos:
+        ident = identifier(info)
+        if ident in identifiers:
+            raise ValueError(f"Duplicate library identifier: {ident}")
+        identifiers.add(ident)
         fw_dir = os.path.basename(info["path"])
         lib = {
-            "LibraryIdentifier": identifier(info),
+            "LibraryIdentifier": ident,
             "LibraryPath": fw_dir,
             "BinaryPath": f"{fw_dir}/{fw_dir.replace('.framework', '')}",
             "SupportedArchitectures": info["architectures"],
