@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a Bash-built xcframeworks tarball against the published Nix baseline.
 
-  parity_audit.py --baseline <tar.gz> --new <tar.gz> [--json out.json]
+  parity_audit.py [--upgrade] --baseline <tar.gz> --new <tar.gz> [--json out.json]
 
 Versions are normalized from the archive names. Exits non-zero on any FAIL.
 Expected (allowlisted) differences are reported as NOTE:
@@ -15,6 +15,7 @@ import os
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import macho  # noqa: E402
+import upgrade
 
 ARCHIVE_RE = re.compile(r"^libmpv-xcframeworks_(?P<ver>.+)_(?P<os>ios|macos)-universal-video-default\.tar\.gz$")
 SYMLINKS_SH = {
@@ -110,10 +112,10 @@ def check_archive(r, base_tar, new_tar, bver, nver):
         r.ok("archive.no_xattrs", "no AppleDouble/xattr/__MACOSX entries")
 
 
-def check_makefile_replay(r, new_tar, os_name, subx_root):
+def check_makefile_replay(r, new_tar, os_name, subx_root, upgrading=False):
     script = Path(subx_root) / SYMLINKS_SH[os_name]
     if not script.is_file():
-        r.note("makefile.replay", f"skipped: {script} not found")
+        (r.fail if upgrading else r.note)("makefile.replay", f"skipped: {script} not found")
         return
     with tempfile.TemporaryDirectory() as td:
         fw = Path(td) / "Frameworks"
@@ -127,7 +129,15 @@ def check_makefile_replay(r, new_tar, os_name, subx_root):
             if os_name == "ios"
             else {"macos": "../../Mpv.xcframework/macos-arm64_x86_64"}
         )
+        # The published 0.6.6 simulator was universal. Its exact target is
+        # still mandatory in legacy replay, never in upgrade mode.
+        if os_name == "ios" and not upgrading and ARCHIVE_RE.match(Path(new_tar).name)["ver"].startswith("0.6.6"):
+            expected["ios-simulator"] = "../../Mpv.xcframework/" + upgrade.OLD_SIM
         resolved = all((fw / ".symlinks/mpv" / k / "Mpv.framework").is_dir() for k in expected)
+        if upgrading and os_name == "ios":
+            paths = [fw / ".symlinks/mpv" / k / "Mpv.framework/Mpv" for k in expected]
+            platforms = [macho.parse(p.read_bytes())["slices"][0]["platform"] for p in paths]
+            resolved = resolved and not paths[0].samefile(paths[1]) and platforms == ["IOS", "IOSSIMULATOR"]
         nxc = len(list(fw.glob("*.xcframework")))
         if links == expected and resolved and nxc == 18:
             r.ok("makefile.replay", f"tar --strip-components 1 -> {nxc} xcframeworks; symlinks {links}")
@@ -319,7 +329,10 @@ def check_tree(r, broot, nroot, allow_ffmpeg_additions=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--baseline", required=True)
-    ap.add_argument("--new", required=True)
+    ap.add_argument("--new")
+    ap.add_argument("--upgrade", action="store_true", help="enforce the Darwin 0.7.0-subx2 contract")
+    ap.add_argument("--dry-run", action="store_true", help="validate the baseline only")
+    ap.add_argument("--build-root", default="build", help="Ninja trees for upgrade linker checks")
     ap.add_argument("--subx-root", default=os.environ.get("SUBX_ROOT", str(Path.home() / "FlutterProjects/subx_player")))
     ap.add_argument("--allow-ffmpeg-configure-additions", help="File with expected added FFmpeg configure flags (one per line)")
     ap.add_argument("--json")
@@ -333,24 +346,44 @@ def main():
             if ln.strip() and not ln.strip().startswith("#")
         }
 
-    bm, nm = ARCHIVE_RE.match(Path(a.baseline).name), ARCHIVE_RE.match(Path(a.new).name)
+    if bool(a.new) == a.dry_run or (a.upgrade and allow_ffmpeg_additions is not None):
+        ap.error("choose --new or --dry-run, and use custom additions only in legacy mode")
+    bm = ARCHIVE_RE.match(Path(a.baseline).name)
+    nm = ARCHIVE_RE.match(Path(a.new).name) if a.new else bm
     if not bm or not nm or bm["os"] != nm["os"]:
-        sys.exit("archive names must match libmpv-xcframeworks_<ver>_<os>-universal-video-default.tar.gz (same os)")
+        ap.error("expected matching libmpv-xcframeworks archive names and platforms")
     r = Report()
-    check_archive(r, a.baseline, a.new, bm["ver"], nm["ver"])
-    check_makefile_replay(r, a.new, nm["os"], a.subx_root)
-    td = tempfile.mkdtemp(prefix="parity-")
-    try:
-        (Path(td) / "b").mkdir()
-        (Path(td) / "n").mkdir()
-        check_tree(r, extract(a.baseline, Path(td) / "b"), extract(a.new, Path(td) / "n"), allow_ffmpeg_additions)
-        tbs, tns = os.path.getsize(a.baseline), os.path.getsize(a.new)
-        r.note("tarball_size", f"{tbs} -> {tns} bytes ({(tns - tbs) / tbs * 100:+.2f}%)")
-    finally:
-        shutil.rmtree(td)
+    if a.upgrade:
+        try:
+            if a.new and nm["ver"] != "0.7.0-subx2":
+                raise ValueError("expected a 0.7.0-subx2 candidate")
+            upgrade.audit(r, a, bm["os"])
+            if a.new:
+                check_makefile_replay(r, a.new, nm["os"], a.subx_root, upgrading=True)
+        except (OSError, EOFError, ValueError, struct.error, subprocess.CalledProcessError,
+                tarfile.TarError, plistlib.InvalidFileException) as e:
+            r.fail("upgrade", str(e))
+    elif a.dry_run:
+        check_archive(r, a.baseline, a.baseline, bm["ver"], bm["ver"])
+        check_makefile_replay(r, a.baseline, bm["os"], a.subx_root)
+    else:
+        check_archive(r, a.baseline, a.new, bm["ver"], nm["ver"])
+        check_makefile_replay(r, a.new, nm["os"], a.subx_root)
+        td = tempfile.mkdtemp(prefix="parity-")
+        try:
+            (Path(td) / "b").mkdir()
+            (Path(td) / "n").mkdir()
+            check_tree(r, extract(a.baseline, Path(td) / "b"), extract(a.new, Path(td) / "n"), allow_ffmpeg_additions)
+            tbs, tns = os.path.getsize(a.baseline), os.path.getsize(a.new)
+            r.note("tarball_size", f"{tbs} -> {tns} bytes ({(tns - tbs) / tbs * 100:+.2f}%)")
+        finally:
+            shutil.rmtree(td)
 
-    print(f"parity audit [{nm['os']}]: {bm['ver']} (baseline) vs {nm['ver']} (new)")
+    print(f"parity audit [{nm['os']}]: {bm['ver']} (baseline) vs {nm['ver']} (new)"
+          if a.new else f"parity audit [{bm['os']}]: {bm['ver']} (baseline dry run)")
     for i in r.items:
+        if isinstance(i["detail"], dict) and i["check"].endswith((".macho", ".Mpv")):
+            continue
         print(f"  {i['status']:4}  {i['check']}: {i['detail']}")
     print(f"  => {'FAIL' if r.failed else 'PASS'} ({len(r.failed)} failing checks)")
     if a.json:

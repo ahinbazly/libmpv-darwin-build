@@ -1,77 +1,103 @@
 #!/usr/bin/env python3
-"""Fail if any Mach-O under the given paths references a host/build path.
-
-  leak_check.py --mode stage --allow-root <prefix-root> <paths...>
-  leak_check.py --mode final <paths...>
-
-stage: absolute paths under --allow-root are tolerated (pre-packaging install names),
-       /usr/lib and /System/Library are allowed, everything else fails.
-final: only @rpath/, @loader_path/, /usr/lib/, /System/Library/ are allowed.
-Checked load commands: LC_ID_DYLIB, LC_LOAD_*DYLIB, LC_REEXPORT_DYLIB, LC_RPATH.
-Additionally any '/opt/homebrew' byte string is a hard failure in both modes.
-"""
+"""Check Mach-O paths or normalize generated headers before compilation."""
 
 import argparse
 import os
+import re
 import sys
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import macho  # noqa: E402
+import macho
 
 SYSTEM = ("/usr/lib/", "/System/Library/")
 RELATIVE = ("@rpath/", "@loader_path/", "@executable_path/")
-BANNED_STRINGS = (b"/opt/homebrew",)
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def iter_files(paths):
-    for root in paths:
-        if os.path.isfile(root) and not os.path.islink(root):
-            yield root
-            continue
-        for dp, _dn, fn in os.walk(root):
-            for f in fn:
-                p = os.path.join(dp, f)
-                if not os.path.islink(p) and os.path.isfile(p):
-                    yield p
+def forbidden(data):
+    # FFmpeg's runtime mkstemp format is not a temporary build path.
+    data = data.replace(b"\0/tmp/%sXXXXXX\0", b"\0")
+    paths = {"/opt/homebrew", "/usr/local", "/nix/store", "/Users/", "/home/",
+             "/tmp/", "/var/tmp/", "/var/folders/", str(Path.home()), str(ROOT)}
+    if os.getenv("TMPDIR"):
+        paths.add(os.environ["TMPDIR"].rstrip("/") + "/")
+    return sorted(p for p in paths if p != "/" and os.fsencode(p) in data)
+
+
+def normalize_config(path):
+    # Do not change the actual build, toolchain, or pkg-config search paths.
+    header = path.read_text()
+    pattern = r'^#define (?:FFMPEG_CONFIGURATION|CONFIGURATION|MPV_CONFDIR|(?:FFMPEG|AVCONV)_DATADIR) ".*"$'
+
+    def replace(match):
+        line = match[0]
+        developer = os.environ.get("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+        line = line.replace(developer, "/Xcode/Contents/Developer").replace(str(ROOT), "/subx")
+        if leaks := forbidden(line.encode()):
+            raise ValueError(f"{path}: unexpected paths {leaks}")
+        return line
+
+    normalized, count = re.subn(pattern, replace, header, flags=re.M)
+    if count != (3 if "FFMPEG_CONFIGURATION" in header else 2):
+        raise ValueError(f"{path}: unexpected generated config layout")
+    path.write_text(normalized)
+
+
+def problems(data, allow_root=None):
+    scan = bytearray(data)
+    for s in macho.parse(data)["slices"]:
+        for offset, ref in s["path_offsets"]:
+            if ".." not in Path(ref).parts:
+                if ref.startswith(SYSTEM + RELATIVE):
+                    continue
+                if (allow_root and os.path.isabs(ref) and ref.startswith(str(allow_root) + "/")
+                        and Path(ref).resolve().is_relative_to(allow_root)):
+                    # Mask this command's bytes only. Identical strings elsewhere must fail.
+                    size = len(ref.encode())
+                    scan[offset:offset + size] = bytes(size)
+                    continue
+            yield f"{s['arch']}: forbidden reference {ref}"
+    for path in forbidden(scan):
+        yield f"contains {path}"
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["stage", "final"], required=True)
-    ap.add_argument("--allow-root", default=None)
-    ap.add_argument("paths", nargs="+")
+    ap = argparse.ArgumentParser(description=__doc__)
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument("--mode", choices=["stage", "final"])
+    group.add_argument("--normalize-config", type=Path)
+    ap.add_argument("--allow-root", type=Path, help="staging prefix only")
+    ap.add_argument("paths", nargs="*", type=Path)
     a = ap.parse_args()
-    allow_root = os.path.realpath(a.allow_root) + "/" if a.allow_root else None
-
-    def ok(path):
-        if path.startswith(RELATIVE) or path.startswith(SYSTEM):
-            return True
-        if a.mode == "stage" and allow_root and os.path.realpath(path).startswith(allow_root):
-            return True
-        return False
-
-    errors = []
-    checked = 0
-    for f in iter_files(a.paths):
-        with open(f, "rb") as fh:
-            data = fh.read()
-        if not macho.is_macho(data):
-            continue
-        checked += 1
-        for b in BANNED_STRINGS:
-            if b in data:
-                errors.append(f"{f}: contains string {b.decode()}")
-        for s in macho.parse(data)["slices"]:
-            refs = [("LC_ID_DYLIB", s["id"])] if s["id"] else []
-            refs += [("LOAD", x) for x in s["loads"]] + [("LC_RPATH", x) for x in s["rpaths"]]
-            for kind, ref in refs:
-                if not ok(ref):
-                    errors.append(f"{f} [{s['arch']}] {kind} {ref}")
-    for e in errors:
-        print("LEAK:", e, file=sys.stderr)
-    print(f"leak-check ({a.mode}): {checked} Mach-O files, {len(errors)} problems", file=sys.stderr)
-    sys.exit(1 if errors else 0)
+    if a.normalize_config:
+        if a.paths or a.allow_root:
+            ap.error("header normalization is separate from scanning")
+        normalize_config(a.normalize_config)
+        return 0
+    root = a.allow_root.resolve() if a.allow_root else None
+    if root and (a.mode != "stage" or not root.is_dir() or root in
+                 (Path("/"), Path.home(), ROOT, Path("/private/tmp"), Path("/usr/local"), Path("/opt/homebrew"))):
+        ap.error("expected a controlled staging prefix in stage mode only")
+    if not a.paths or any(not p.exists() for p in a.paths):
+        ap.error("supply existing scan paths")
+    checked = errors = 0
+    for path in a.paths:
+        for f in path.rglob("*") if path.is_dir() else [path]:
+            if f.is_symlink() or not f.is_file():
+                continue
+            with f.open("rb") as src:
+                if not macho.is_macho(src.read(4)):
+                    continue
+                src.seek(0)
+                checked += 1
+                for problem in problems(src.read(), root):
+                    print(f"LEAK: {f}: {problem}", file=sys.stderr)
+                    errors += 1
+    if a.mode == "final" and not checked:
+        ap.error("no final Mach-O files")
+    print(f"leak-check ({a.mode}): {checked} Mach-O files, {errors} problems", file=sys.stderr)
+    return int(bool(errors))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

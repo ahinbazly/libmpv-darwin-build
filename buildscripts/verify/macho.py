@@ -45,15 +45,22 @@ def _cstr(data, start, end):
     return data[start:end].split(b"\0")[0].decode()
 
 
-def _thin(data, off):
+def _thin(data, off, size):
     magic = struct.unpack_from("<I", data, off)[0]
     if magic != MH_MAGIC_64:
         raise ValueError(f"unsupported Mach-O magic {magic:#x}")
     cpu, _sub, _ft, ncmds, _size, _flags, _res = struct.unpack_from("<iiIIIII", data, off + 4)
+    if _size + 32 > size or off + size > len(data):
+        raise ValueError("invalid Mach-O slice bounds")
     s = {
+        "size": size,
         "arch": CPU.get(cpu, hex(cpu)),
         "id": None,
         "loads": [],
+        "dylibs": [],
+        "path_offsets": [],
+        "offset": off,
+        "filetype": _ft,
         "rpaths": [],
         "platform": None,
         "minos": None,
@@ -65,12 +72,26 @@ def _thin(data, off):
     p = off + 32
     for _ in range(ncmds):
         cmd, cs = struct.unpack_from("<II", data, p)
-        if cmd == LC_ID_DYLIB:
-            s["id"] = _cstr(data, p + struct.unpack_from("<I", data, p + 8)[0], p + cs)
-        elif cmd in DYLIB_LOADS:
-            s["loads"].append(_cstr(data, p + struct.unpack_from("<I", data, p + 8)[0], p + cs))
-        elif cmd == LC_RPATH:
-            s["rpaths"].append(_cstr(data, p + struct.unpack_from("<I", data, p + 8)[0], p + cs))
+        if cs < 8 or p + cs > off + 32 + _size or p + cs > len(data):
+            raise ValueError("invalid load command size")
+        if cmd in DYLIB_LOADS or cmd in (LC_ID_DYLIB, LC_RPATH):
+            start = p + struct.unpack_from("<I", data, p + 8)[0]
+            if start < p + (12 if cmd == LC_RPATH else 24) or b"\0" not in data[start:p+cs]:
+                raise ValueError("invalid command string")
+            path = _cstr(data, start, p + cs)
+            s["path_offsets"].append((start, path))
+            if cmd == LC_RPATH:
+                s["rpaths"].append(path)
+            else:
+                current, compat = struct.unpack_from("<II", data, p + 16)
+                s["dylibs"].append(dict(command=DYLIB_LOADS.get(cmd, "LC_ID_DYLIB"),
+                                        path=path, current=_ver(current), compatibility=_ver(compat)))
+                if cmd == LC_ID_DYLIB:
+                    if s["id"] is not None:
+                        raise ValueError("duplicate dylib id")
+                    s["id"] = path
+                else:
+                    s["loads"].append(path)
         elif cmd == LC_CODE_SIGNATURE:
             s["signed"] = True
         elif cmd == LC_BUILD_VERSION:
@@ -85,6 +106,8 @@ def _thin(data, off):
             base = off + symoff
             s["oso"] = sum(1 for i in range(nsyms) if data[base + 16 * i + 4] == 0x66)
         p += cs
+    if p != off + 32 + _size:
+        raise ValueError("load command count/size mismatch")
     return s
 
 
@@ -92,9 +115,26 @@ def parse(data):
     """Return {"fat": bool, "nfat": int, "slices": [slice dict...]}."""
     if struct.unpack_from(">I", data, 0)[0] == FAT_MAGIC:
         n = struct.unpack_from(">I", data, 4)[0]
+        if not n or 8 + n * 20 > len(data):
+            raise ValueError("invalid fat header")
         slices = []
         for i in range(n):
             _cpu, _sub, off, _size, _align = struct.unpack_from(">iiIII", data, 8 + 20 * i)
-            slices.append(_thin(data, off))
+            if off < 8 + n * 20 or any(off < s["offset"] + s["size"] and s["offset"] < off + _size for s in slices):
+                raise ValueError("overlapping fat slices")
+            entry = _thin(data, off, _size)
+            if entry["arch"] != CPU.get(_cpu, hex(_cpu)):
+                raise ValueError("fat header architecture mismatch")
+            slices.append(entry)
         return {"fat": True, "nfat": n, "slices": slices}
-    return {"fat": False, "nfat": 0, "slices": [_thin(data, 0)]}
+    return {"fat": False, "nfat": 0, "slices": [_thin(data, 0, len(data))]}
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    print(json.dumps(parse(parser.parse_args().binary.read_bytes()), indent=2))

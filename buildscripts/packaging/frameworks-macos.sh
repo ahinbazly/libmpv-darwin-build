@@ -53,7 +53,7 @@ find ${DEPS} -name "*.dylib" -type f | while read DYLIB; do
     DYLIB="${FRAMEWORK_DIR}/Versions/A/${FRAMEWORK_NAME}"
 
     # update dylib id
-    NEW_ID="@rpath/${FRAMEWORK_NAME}.framework/Versions/A/${FRAMEWORK_NAME}"
+    NEW_ID="@rpath/${FRAMEWORK_NAME}.framework/${FRAMEWORK_NAME}"
     install_name_tool \
         -id "${NEW_ID}" "${DYLIB}" \
         2>/dev/null
@@ -68,7 +68,7 @@ find ${DEPS} -name "*.dylib" -type f | while read DYLIB; do
             DEP_NAME=$(basename $DEP .dylib | sed 's/\.[0-9]*$//' | sed 's/^lib//')
             DEP_NAME="$(tr '[:lower:]' '[:upper:]' <<<${DEP_NAME:0:1})${DEP_NAME:1}"
 
-            NEW_DEP="@rpath/${DEP_NAME}.framework/Versions/A/${DEP_NAME}"
+            NEW_DEP="@rpath/${DEP_NAME}.framework/${DEP_NAME}"
 
             install_name_tool \
                 -change "${DEP}" "${NEW_DEP}" \

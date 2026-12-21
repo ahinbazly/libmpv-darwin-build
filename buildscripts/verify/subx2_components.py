@@ -3,6 +3,9 @@
 and mpv_smoke runtime list superset across all Darwin slices."""
 
 import argparse
+import hashlib
+import shlex
+from collections import Counter
 import re
 import sys
 from pathlib import Path
@@ -41,9 +44,11 @@ EXPECTED = {
         "sami",
         "microdvd",
         "caf",
+        "amr",
         "gif",
         "dtshd",
     ],
+    "FILTER": ["aresample"],
     "PARSER": [
         "mlp",
         "vc1",
@@ -60,9 +65,13 @@ RETAINED = {
 }
 
 RUNTIME = {
+    "parser-list": [],
+    "lavf-protocol-list": ["http", "https", "tls"],
+    "protocol-list": ["http", "https", "file"],
+    "encoder-list": [],
     "lavc-subtitle-decoders": ["cc_dec", "sami", "microdvd", "pgssub", "dvdsub", "dvbsub", "stl"],
     "decoder-list": ["truehd", "mlp", "vc1", "prores", "png", "gif", "webp", "amrnb", "amrwb"],
-    "demuxer-lavf-list": ["sup", "vobsub", "lrc", "scc", "sami", "microdvd", "caf", "gif", "dtshd"],
+    "demuxer-lavf-list": ["sup", "vobsub", "lrc", "scc", "sami", "microdvd", "caf", "amr", "gif", "dtshd", "eac3"],
 }
 
 DEFINE_RE = re.compile(r"^#define\s+(CONFIG_[A-Z0-9_]+)\s+([01])\s*$")
@@ -78,95 +87,116 @@ def parse_config_header(path: Path) -> dict[str, int]:
     return vals
 
 
-def parse_smoke_lists(path: Path) -> dict[str, set[str]]:
-    lists: dict[str, set[str]] = {}
-    for line in path.read_text(errors="replace").splitlines():
-        m = LIST_LINE_RE.match(line)
-        if m:
-            key = m.group(1)
-            items = {x.strip() for x in m.group(2).split(",") if x.strip()}
-            lists[key] = items
+# The four Phase 2A config_components.h snapshots are byte-identical.
+BASELINE_SHA = "8d8dbb95b7d240fa48e8ed0f16eab6cbc831088a93a72363d345d1c24f34c17d"
+ADDED = {"CONFIG_AMR_DEMUXER", "CONFIG_ARESAMPLE_FILTER", "CONFIG_EAC3_DEMUXER"}
+NEW_FLAGS = {"--enable-demuxer=amr", "--enable-filter=aresample"}
+
+
+def selectors():
+    lines = Path(__file__).with_name("subx2_configure_additions.txt").read_text().splitlines()
+    flags = set(shlex.split("\n".join(lines)))
+    if len(lines) != 31 or len(flags) != 31 or not NEW_FLAGS <= flags:
+        raise ValueError("expected 31 distinct selectors including amr and aresample")
+    return flags
+
+
+def enabled(path):
+    return {k for k, v in parse_config_header(path).items() if v}
+
+
+def check_slice(build, prefix, baseline, sl):
+    old = baseline / sl / "config_components.h"
+    if hashlib.sha256(old.read_bytes()).hexdigest() != BASELINE_SHA:
+        raise ValueError(f"unexpected baseline inventory {old}")
+    base = enabled(old)
+    adpcm = {k for k in base if k.startswith("CONFIG_ADPCM_") and k.endswith("_DECODER")}
+    ff = build / sl / "ffmpeg/build"
+    cc = enabled(ff / "config_components.h")
+    required = base | ADDED | {"CONFIG_AV1_FRAME_SPLIT_BSF"}
+    for group in (EXPECTED, RETAINED):
+        for kind, names in group.items():
+            required.update(f"CONFIG_{name.upper()}_{kind}" for name in names)
+    if len(adpcm) != 53 or required - cc or cc - base != ADDED:
+        raise ValueError(f"ADPCM retained={len(adpcm & cc)}/53 missing={sorted(required-cc)} "
+                         f"unexpected={sorted(cc-base-ADDED)}")
+
+    header = ff / "config.h"
+    cfg = parse_config_header(header)
+    for key in "GPL NONFREE VERSION3 LIBDAV1D VIDEOTOOLBOX AUDIOTOOLBOX MBEDTLS LIBXML2 ZLIB NETWORK".split():
+        if cfg.get("CONFIG_" + key) != int(key not in ("GPL", "NONFREE")):
+            raise ValueError(f"bad CONFIG_{key}")
+    line = next(s for s in header.read_text().splitlines() if s.startswith("#define FFMPEG_CONFIGURATION "))
+    flags = set(shlex.split(line.split('"')[1]))
+    if missing := (selectors() | {"--enable-bsf=av1_frame_split"}) - flags:
+        raise ValueError(f"missing flags {sorted(missing)}")
+    for log in (build / sl / "ffmpeg.log", ff / "ffbuild/config.log",
+                prefix / sl / "ffmpeg/share/ffmpeg/ffmpeg-config.log"):
+        text = log.read_text(errors="replace")
+        if not text or "did not match anything" in text.lower():
+            raise ValueError(f"empty log or unmatched selector in {log}")
+    print(f"PASS {sl}: 31 selectors, {len(base)} retained, 53 ADPCM, LGPLv3, 0 unmatched selectors")
+
+
+def parse_smoke_lists(path):
+    lists = {}
+    for line in path.read_text().splitlines():
+        if m := LIST_LINE_RE.match(line):
+            key, raw = m.groups()
+            if key in lists or (not raw and key != "encoder-list"):
+                raise ValueError(f"duplicate or empty {key}")
+            # Some lavf demuxers expose multiple comma-delimited aliases.
+            lists[key] = Counter(raw.split(",") if raw else [])
+    if set(lists) != set(RUNTIME):
+        raise ValueError(f"unexpected/missing inventories: {set(lists) ^ set(RUNTIME)}")
     return lists
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--build-root", required=True, type=Path)
-    ap.add_argument("--prefix-root", required=True, type=Path)
-    ap.add_argument("--smoke-output", required=True, type=Path)
-    ap.add_argument("--smoke-baseline", required=True, type=Path)
+def check_runtime(baseline, candidate):
+    old, new = map(parse_smoke_lists, (baseline, candidate))
+    failures = []
+    for key, required in RUNTIME.items():
+        expected = old[key].copy()
+        if key == "demuxer-lavf-list":
+            expected.update(["amr", "eac3"])
+        missing = set(required) - new[key].keys()
+        if missing or new[key] != expected:
+            failures.append(f"{key}: missing={missing} dropped/absent={expected-new[key]} "
+                            f"unexpected={new[key]-expected}")
+            continue
+        if key == "decoder-list":
+            # FFmpeg exposes three CONFIG_ADPCM_G* decoders without the prefix.
+            count = sum(k.startswith("adpcm_") or k in ("g722", "g726", "g726le") for k in old[key])
+            if count != 53:
+                raise ValueError("incomplete baseline ADPCM inventory")
+        print(f"PASS {key}: {old[key].total()} -> {new[key].total()} entries including aliases, 0 dropped")
+
+    if failures:
+        raise ValueError("\n".join(failures))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--build-root", type=Path, default=Path("build"))
+    ap.add_argument("--prefix-root", type=Path, default=Path("prefix"))
+    ap.add_argument("--baseline-root", type=Path, default=Path("deps/baseline"))
+    ap.add_argument("--smoke-output", type=Path)
+    ap.add_argument("--smoke-baseline", type=Path)
+    ap.add_argument("--dry-run", choices=SLICES, help="check one built slice only, without runtime gates")
     a = ap.parse_args()
-
-    fails: list[str] = []
-
-    for sl in SLICES:
-        cc_path = a.build_root / sl / "ffmpeg/build/config_components.h"
-        cfg_path = a.build_root / sl / "ffmpeg/build/config.h"
-        log_path = a.prefix_root / sl / "ffmpeg/share/ffmpeg/ffmpeg-config.log"
-
-        for p in (cc_path, cfg_path, log_path):
-            if not p.is_file():
-                fails.append(f"[{sl}] missing {p}")
-        if not (cc_path.is_file() and cfg_path.is_file() and log_path.is_file()):
-            continue
-
-        cc = parse_config_header(cc_path)
-        for kind, names in EXPECTED.items():
-            for name in names:
-                macro = f"CONFIG_{name.upper()}_{kind}"
-                if cc.get(macro) != 1:
-                    fails.append(f"[{sl}] {macro}={cc.get(macro)} (expected 1)")
-        for kind, names in RETAINED.items():
-            for name in names:
-                macro = f"CONFIG_{name.upper()}_{kind}"
-                if cc.get(macro) != 1:
-                    fails.append(f"[{sl}] retained {macro}={cc.get(macro)} (expected 1)")
-
-        adpcm_count = sum(
-            1 for k, v in cc.items()
-            if k.startswith("CONFIG_ADPCM_") and k.endswith("_DECODER") and v == 1
-        )
-        if adpcm_count < 40:
-            fails.append(f"[{sl}] only {adpcm_count} ADPCM decoders enabled (expected >= 40)")
-
-        cfg = parse_config_header(cfg_path)
-        if cfg.get("CONFIG_GPL") != 0:
-            fails.append(f"[{sl}] CONFIG_GPL={cfg.get('CONFIG_GPL')} (expected 0)")
-        if cfg.get("CONFIG_NONFREE") != 0:
-            fails.append(f"[{sl}] CONFIG_NONFREE={cfg.get('CONFIG_NONFREE')} (expected 0)")
-        if cfg.get("CONFIG_VERSION3") != 1:
-            fails.append(f"[{sl}] CONFIG_VERSION3={cfg.get('CONFIG_VERSION3')} (expected 1)")
-
-        log_lines = log_path.read_text(errors="replace").splitlines()
-        bad_warn = [ln for ln in log_lines if "did not match anything" in ln]
-        if bad_warn:
-            fails.append(f"[{sl}] configure warnings: {bad_warn[:5]}")
-
-        print(f"  PASS  [{sl}] components OK (adpcm={adpcm_count}), LGPLv3-only, 0 configure warnings")
-
-    new_lists = parse_smoke_lists(a.smoke_output)
-    base_lists = parse_smoke_lists(a.smoke_baseline)
-    for key, req in RUNTIME.items():
-        if key not in new_lists or key not in base_lists:
-            fails.append(f"[smoke] missing list '{key}' in smoke output")
-            continue
-        missing = [x for x in req if x not in new_lists[key]]
-        if missing:
-            fails.append(f"[smoke] '{key}' missing expected items: {missing}")
-        dropped = sorted(base_lists[key] - new_lists[key])
-        if dropped:
-            fails.append(f"[smoke] '{key}' dropped baseline items: {dropped[:10]}")
-        added = sorted(new_lists[key] - base_lists[key])
-        print(f"  PASS  [smoke] {key}: {len(base_lists[key])} -> {len(new_lists[key])} (+{len(added)}, 0 dropped)")
-
-    if fails:
-        print("subx2_components: FAIL", file=sys.stderr)
-        for f in fails:
-            print(f"  FAIL  {f}", file=sys.stderr)
-        return 1
-    print("subx2_components: PASS (all 4 slices + runtime smoke verified)")
-    return 0
+    if not a.dry_run and not (a.smoke_baseline and a.smoke_output):
+        ap.error("both smoke reports are required")
+    try:
+        for sl in ([a.dry_run] if a.dry_run else SLICES):
+            check_slice(a.build_root, a.prefix_root, a.baseline_root, sl)
+        if a.dry_run:
+            print("dry run only")
+        else:
+            check_runtime(a.smoke_baseline, a.smoke_output)
+            print("subx2_components: PASS (all 4 slices + runtime smoke verified)")
+    except (OSError, ValueError, StopIteration) as exc:
+        sys.exit(f"subx2_components: FAIL {exc!s}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

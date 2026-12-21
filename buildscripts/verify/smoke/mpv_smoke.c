@@ -1,6 +1,6 @@
 // Host libmpv smoke test for A/B comparison of xcframework builds (macOS).
 //
-//   mpv_smoke <workdir>
+//   mpv_smoke <workdir> [--upgrade]
 //
 // Prints deterministic "key: value" lines (versions, codec/demuxer/protocol
 // lists, playback of a generated WAV + CP1251 SRT exercising uchardet and the
@@ -8,6 +8,10 @@
 
 #include <libavcodec/avcodec.h>
 #include <mpv/client.h>
+#include <libavformat/avformat.h>
+#include <libavfilter/avfilter.h>
+#include <libswscale/swscale.h>
+#include <libswresample/swresample.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +112,46 @@ static void print_subtitle_decoders(void) {
     check(avcodec_find_decoder(AV_CODEC_ID_HDMV_PGS_SUBTITLE) != NULL, "HDMV PGS decoder by id");
 }
 
+// mpv's routing names and the protocols implemented by FFmpeg are distinct.
+static void print_protocols(void) {
+    void *it = NULL;
+    const char *name, *names[256];
+    int n = 0;
+    while ((name = avio_enum_protocols(&it, 0))) {
+        if (n == 256) {
+            check(0, "protocol list overflow");
+            return;
+        }
+        names[n++] = name;
+    }
+    check(n > 0, "FFmpeg protocols");
+    qsort(names, n, sizeof(char *), cmp_str);
+    printf("lavf-protocol-list (%d):", n);
+    for (int i = 0; i < n; i++)
+        printf("%s%s", i ? "," : " ", names[i]);
+    printf("\n");
+}
+
+static void print_parsers(void) {
+    const AVCodecParser *parser;
+    void *it = NULL;
+    const char *names[256];
+    int n = 0;
+    while ((parser = av_parser_iterate(&it))) {
+        if (n == 256) {
+            check(0, "parser list overflow");
+            return;
+        }
+        names[n++] = avcodec_get_name(parser->codec_ids[0]);
+    }
+    check(n > 0, "parser list");
+    qsort(names, n, sizeof(char *), cmp_str);
+    printf("parser-list (%d):", n);
+    for (int i = 0; i < n; i++)
+        printf("%s%s", i ? "," : " ", names[i]);
+    printf("\n");
+}
+
 static void put_le(FILE *f, uint32_t v, int bytes) {
     for (int i = 0; i < bytes; i++)
         fputc((v >> (8 * i)) & 0xff, f);
@@ -156,7 +200,9 @@ static int write_srt_cp1251(const char *path) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    int upgrade = argc == 3 && strcmp(argv[2], "--upgrade") == 0;
+    if (argc != 2 && !upgrade) {
         fprintf(stderr, "usage: %s <workdir>\n", argv[0]);
         return 2;
     }
@@ -169,6 +215,14 @@ int main(int argc, char **argv) {
     unsigned long api = mpv_client_api_version();
     printf("client-api-version: %lu.%lu\n", api >> 16, api & 0xffff);
 
+    check((api >> 16) == 2 && api == MPV_CLIENT_API_VERSION, "matching client API 2.x");
+    check(avcodec_version() == LIBAVCODEC_VERSION_INT, "matching avcodec headers");
+    const char *licenses[] = {avcodec_license(), avformat_license(), avutil_license(),
+                              avfilter_license(), swscale_license(), swresample_license()};
+    for (size_t i = 0; i < sizeof(licenses)/sizeof(*licenses); i++)
+        check(strcmp(licenses[i], "LGPL version 3 or later") == 0, "FFmpeg LGPLv3");
+    printf("ffmpeg-license: %s\n", licenses[0]);
+
     mpv_handle *ctx = mpv_create();
     check(ctx != NULL, "mpv_create");
     if (!ctx)
@@ -179,14 +233,29 @@ int main(int argc, char **argv) {
     mpv_set_option_string(ctx, "ao", "null");
     mpv_set_option_string(ctx, "sub-codepage", "auto");
     mpv_set_option_string(ctx, "sub-files", srt);
-    mpv_request_log_messages(ctx, "v");
-    check(mpv_initialize(ctx) >= 0, "mpv_initialize");
+    check(mpv_request_log_messages(ctx, "v") >= 0, "request charset logs");
+    if (mpv_initialize(ctx) < 0) {
+        check(0, "mpv_initialize");
+        mpv_destroy(ctx);
+        return 1;
+    }
+    puts("mpv_create: OK\nmpv_initialize: OK");
+    if (upgrade) {
+        char *version = mpv_get_property_string(ctx, "mpv-version");
+        check(version && strncmp(version, "mpv v0.41.", 10) == 0, "mpv 0.41.x");
+        mpv_free(version);
+        check(strcmp(av_version_info(), "n7.1.3") == 0, "FFmpeg n7.1.3");
+        check(avfilter_get_by_name("aresample") != NULL, "aresample filter");
+        check(av_find_input_format("amr") != NULL, "amr demuxer");
+    }
 
     print_prop_string(ctx, "mpv-version");
     print_prop_string(ctx, "ffmpeg-version");
     print_prop_string(ctx, "libass-version");
     print_node_list(ctx, "decoder-list", "driver", NULL);
     print_subtitle_decoders();
+    print_parsers();
+    print_protocols();
     print_node_list(ctx, "encoder-list", "driver", NULL);
     print_string_list(ctx, "demuxer-lavf-list");
     print_string_list(ctx, "protocol-list");
@@ -196,7 +265,7 @@ int main(int argc, char **argv) {
 
     char charset[256] = "(none)", sub_text[1024] = "";
     int loaded = 0, ended = 0;
-    mpv_observe_property(ctx, 1, "sub-text", MPV_FORMAT_STRING);
+    check(mpv_observe_property(ctx, 1, "sub-text", MPV_FORMAT_STRING) >= 0, "observe sub-text");
     while (!ended) {
         mpv_event *ev = mpv_wait_event(ctx, 10);
         if (ev->event_id == MPV_EVENT_NONE) {
@@ -212,6 +281,9 @@ int main(int argc, char **argv) {
             }
         } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             loaded = 1;
+            char *format = mpv_get_property_string(ctx, "file-format");
+            check(format && strcmp(format, "wav") == 0, "WAV playback");
+            mpv_free(format);
             print_prop_string(ctx, "file-format");
             print_prop_string(ctx, "track-list/count");
             print_prop_string(ctx, "track-list/0/codec");
@@ -224,15 +296,16 @@ int main(int argc, char **argv) {
         } else if (ev->event_id == MPV_EVENT_END_FILE) {
             mpv_event_end_file *ef = ev->data;
             printf("end-file-reason: %d error: %d\n", ef->reason, ef->error);
-            check(ef->reason == MPV_END_FILE_REASON_EOF, "playback reached EOF");
+            check(ef->reason == MPV_END_FILE_REASON_EOF && !ef->error, "playback reached EOF");
             ended = 1;
         }
     }
     printf("file-loaded: %s\n", loaded ? "yes" : "no");
     printf("sub-charset-detected: %s\n", charset);
     printf("first-sub-text: %s\n", sub_text[0] ? sub_text : "(none)");
+    check(ended, "playback ended");
     check(loaded, "file loaded");
-    check(strncasecmp(charset, "WINDOWS-1251", 12) == 0 || strncasecmp(charset, "CP1251", 6) == 0,
+    check(strcasecmp(charset, "WINDOWS-1251") == 0 || strcasecmp(charset, "CP1251") == 0,
           "uchardet detected Windows-1251");
     check(strncmp(sub_text, "Привет, мир!", strlen("Привет, мир!")) == 0, "subtitle decoded to UTF-8");
 

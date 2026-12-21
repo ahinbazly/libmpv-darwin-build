@@ -7,6 +7,7 @@ mod = import('unstable-external_project')
 p = mod.add_project('configure',
     configure_options : [
         '--prefix=@PREFIX@',
+        '--sysconfdir=/etc',
         '--disable-static',
         '--enable-shared',
         '--disable-dependency-tracking',

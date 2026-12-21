@@ -52,7 +52,11 @@ dep_closure() {
 render_cross_file() {
 	local slice="$1" out="$2"
 	mkdir -p "$(dirname "$out")"
-	sed "s|@XCODE_APP@|$XCODE_APP|g" "$BS_DIR/cross-files/$slice.ini" >"$out.tmp"
+	# Map compiler source/debug paths and ld's separate N_OSO object paths.
+	sed -E -e "s|@XCODE_APP@|$XCODE_APP|g" \
+		-e "/^(c|cpp|objc|objcpp)_args /s@]\$@, '-ffile-prefix-map=$BS_DIR=/subx']@" \
+		-e "/_link_args /s@]\$@, '-Wl,-oso_prefix,$BS_DIR/']@" \
+		"$BS_DIR/cross-files/$slice.ini" >"$out.tmp"
 	mv "$out.tmp" "$out"
 }
 

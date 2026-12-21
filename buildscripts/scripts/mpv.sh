@@ -30,6 +30,8 @@ meson setup "$BUILD" "$SRC" \
 	--wrap-mode=nodownload \
 	"${OPTIONS[@]}" |
 	tee "$BUILD.configure.log"
+# Rewrite generated diagnostic/install strings only, after setup and before compilation.
+python3 "$BS_DIR/verify/leak_check.py" --normalize-config "$BUILD/config.h"
 meson compile -vC "$BUILD" -j "$JOBS"
 meson install -C "$BUILD"
 

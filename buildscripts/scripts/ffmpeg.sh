@@ -14,6 +14,8 @@ meson setup "$BUILD" "$SRC" \
 	-Dvariant=video \
 	-Dflavor=default |
 	tee "$BUILD.configure.log"
+# Rewrite generated diagnostic/install strings only, after setup and before compilation.
+python3 "$BS_DIR/verify/leak_check.py" --normalize-config "$BUILD/build/config.h"
 meson compile -vC "$BUILD" "$(basename "$SRC")" -j "$JOBS"
 
 # manual install to preserve symlinks (meson install -C build)

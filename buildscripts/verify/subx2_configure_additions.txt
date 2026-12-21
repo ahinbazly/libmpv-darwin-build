@@ -27,3 +27,5 @@
 --enable-demuxer=scc
 --enable-demuxer=sami
 --enable-demuxer=microdvd
+--enable-demuxer=amr
+--enable-filter=aresample

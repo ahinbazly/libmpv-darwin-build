@@ -70,7 +70,7 @@ pkg_hash() {
 	{
 		echo "$pkg $(eval echo "\$v_$pkg \$url_$pkg \$sha256_$pkg")"
 		cat "$SRC_DIR/$pkg/.subx-prepared"
-		shasum -a 256 "scripts/$pkg.sh" include/path.sh
+		shasum -a 256 "scripts/$pkg.sh" include/path.sh verify/leak_check.py
 		shopt -s nullglob
 		for f in "wrappers/$pkg"/* "patches/$pkg"/*; do shasum -a 256 "$f"; done
 		cat "$BUILD_ROOT/$slice/cross-file.ini" "$BUILD_ROOT/native-file.ini"
@@ -132,7 +132,7 @@ build_pkg() {
 		die "[$slice] $pkg failed (full log: $log)"
 	fi
 
-	"$VENV_DIR/bin/python3" verify/leak_check.py --mode stage --allow-root "$BS_DIR" \
+	"$VENV_DIR/bin/python3" verify/leak_check.py --mode stage --allow-root "$PREFIX_ROOT/$slice" \
 		"$PREFIX_ROOT/$slice/$pkg" || die "[$slice] $pkg: host path leak"
 
 	mkdir -p "$STAMP_ROOT/$slice"
