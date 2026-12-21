@@ -1,5 +1,6 @@
 """Run from buildscripts with .venv/bin/python3 verify/test_upgrade.py."""
 
+from collections import Counter
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +59,21 @@ class VerificationTests(unittest.TestCase):
             baseline = components.enabled(Path("deps/baseline") / sl / "config_components.h")
             self.assertEqual(len(baseline), 330)
             self.assertEqual(len([k for k in baseline if k.startswith("CONFIG_ADPCM_") and k.endswith("_DECODER")]), 53)
+
+    def test_protocol_inventory(self):
+        inputs = components.LAVF_INPUTS
+        native = Counter("file rtsp rtsps".split())
+        old = {"lavf-protocol-list": inputs.copy(),
+               "protocol-list": components.STATIC_ONLY + (inputs - components.NEW_ROUTES) + native}
+        new = {"lavf-protocol-list": inputs.copy(),
+               "protocol-list": (old["protocol-list"] - components.STATIC_ONLY) + components.NEW_ROUTES}
+        components.check_protocols(old, new)
+        for key in new:
+            for name in new[key]:
+                with self.subTest(key=key, name=name), self.assertRaises(ValueError):
+                    components.check_protocols(old, {**new, key: new[key] - Counter([name])})
+        with self.assertRaises(ValueError):
+            components.check_protocols(old, {**new, "protocol-list": new["protocol-list"] + Counter(["srt"])})
 
     def test_gpu(self):
         for text in ("-lMoltenVK", "_shaderc_compile", "glslang.a", "_vkCreateDevice"):

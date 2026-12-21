@@ -67,7 +67,7 @@ RETAINED = {
 RUNTIME = {
     "parser-list": [],
     "lavf-protocol-list": ["http", "https", "tls"],
-    "protocol-list": ["http", "https", "file"],
+    "protocol-list": [],  # exact routing delta checked by check_protocols
     "encoder-list": [],
     "lavc-subtitle-decoders": ["cc_dec", "sami", "microdvd", "pgssub", "dvdsub", "dvbsub", "stl"],
     "decoder-list": ["truehd", "mlp", "vc1", "prores", "png", "gif", "webp", "amrnb", "amrwb"],
@@ -152,10 +152,37 @@ def parse_smoke_lists(path):
     return lists
 
 
+# mpv 0.36 stream_lavf.c used static routes, even for absent FFmpeg handlers.
+# 0.41 derives routes from avio_enum_protocols, plus aliases and native streams.
+LAVF_INPUTS = Counter("""async cache crypto data ffrtmphttp file ftp hls http httpproxy https
+                        pipe rtmp rtmps rtmpt rtmpts rtp subfile tcp tls udp""".split())
+STATIC_ONLY = Counter("""concat gopher gophers ipfs ipns md5 mms mmsh mmshttp mmst rist
+                        rtmpe rtmpte sftp smb srt srtp unix""".split())
+# file is exposed twice (native and lavf). Preserve multiplicity.
+NEW_ROUTES = Counter("async cache crypto dav davs ffrtmphttp file hls mpv pipe subfile".split())
+
+
+def check_protocols(old, new):
+    for report in (old, new):
+        inputs = report["lavf-protocol-list"]
+        if inputs != LAVF_INPUTS:
+            raise ValueError(f"FFmpeg inputs missing={LAVF_INPUTS-inputs} unexpected={inputs-LAVF_INPUTS}")
+    before, after = old["protocol-list"], new["protocol-list"]
+    removed, added = before - after, after - before
+    if removed != STATIC_ONLY or added != NEW_ROUTES or LAVF_INPUTS - after:
+        raise ValueError(f"mpv routes removed={removed} added={added} missing inputs={LAVF_INPUTS-after}")
+
+
 def check_runtime(baseline, candidate):
     old, new = map(parse_smoke_lists, (baseline, candidate))
+    check_protocols(old, new)
     failures = []
     for key, required in RUNTIME.items():
+        if key == "protocol-list":
+            print(f"PASS mpv routes: {old[key].total()} -> {new[key].total()}, "
+                  f"static-only removed={sorted(STATIC_ONLY)}, added={sorted(NEW_ROUTES)}, "
+                  "all 21 FFmpeg inputs exposed")
+            continue
         expected = old[key].copy()
         if key == "demuxer-lavf-list":
             expected.update(["amr", "eac3"])

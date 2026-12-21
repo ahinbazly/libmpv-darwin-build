@@ -151,6 +151,8 @@ def check_symbols(path, s, required, build, sl):
     for label, text in (("symbols", symbols), ("undefined", undefined), ("load commands", commands), ("link", link)):
         if bad := GPU.search(text):
             raise ValueError(f"{sl} forbidden {label}: {bad[0]}")
+    require("dynamic_lookup" not in link and "dynamically looked up" not in
+            tool("nm", "-arch", arch, "-um", path), f"{sl} unresolved dynamic lookup")
     linked = shlex.split(link)
     libs = {arg for arg in linked if arg.startswith("-l")}
     require(libs <= {"-lm", "-ldl", "-lc++", "-liconv", "-lz"}, f"{sl} unexpected libraries {libs}")
@@ -161,7 +163,7 @@ def check_symbols(path, s, required, build, sl):
     frameworks = set(re.findall(r"-(?:weak_)?framework\s+(\w+)", link))
     allowed = {"Foundation", "CoreVideo", "AudioToolbox"}
     allowed |= ({"Cocoa", "IOKit", "QuartzCore", "CoreFoundation", "CoreAudio", "AudioUnit", "OpenGL",
-                 "AppKit", "CoreGraphics"} if sl.startswith("macos") else {"AVFAudio", "OpenGLES"})
+                 "AppKit", "CoreGraphics", "IOSurface"} if sl.startswith("macos") else {"AVFAudio", "OpenGLES"})
     require(frameworks <= allowed, f"{sl} extra linker frameworks {frameworks-allowed}")
 
 
@@ -173,12 +175,10 @@ def config(data, pattern):
 
 def mpv_options(sl):
     ios = sl.startswith("ios")
-    options = """-Dauto_features=disabled -Ddefault_library=shared -Dgpl=false -Dcplayer=false
+    options = """-Dauto_features=disabled -Ddefault_library=shared -Db_lundef=true -Dgpl=false -Dcplayer=false
         -Dlibmpv=true -Dbuild-date=true -Dtests=false -Dfuzzers=false -Dlua=disabled -Diconv=enabled
         -Duchardet=enabled -Dzlib=enabled -Dgl=enabled -Dplain-gl=enabled -Dvulkan=disabled
         -Dlcms2=disabled -Davfoundation=disabled -Dvideotoolbox-pl=disabled -Dswift-build=disabled""".split()
-    if ios:
-        options.append("-Db_lundef=true")
     for feature in ("audiounit", "ios-gl", "coreaudio", "cocoa", "gl-cocoa", "videotoolbox-gl"):
         on = ios == (feature in ("audiounit", "ios-gl"))
         options.append(f"-D{feature}=" + ("enabled" if on else "disabled"))
@@ -306,6 +306,16 @@ def check_tree(report, base, new, target, required, build):
                     if target == "ios":
                         system.update(f"/System/Library/Frameworks/{f}.framework/{f}"
                                       for f in ("AVFAudio", "CoreVideo", "OpenGLES"))
+                    if platform == "IOSSIMULATOR":
+                        # The 0.36 simulator omitted AudioUnit and iOS GL. Match device imports.
+                        system.update({"/usr/lib/libobjc.A.dylib",
+                                       "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+                                       "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"})
+                    elif platform == "MACOS":
+                        # hwdec_mac_gl.c calls IOSurfaceGet{Width,Height}OfPlane directly.
+                        surface = "/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface"
+                        require(surface in ns["loads"], f"{sl} missing IOSurface")
+                        system.add(surface)
                 extra = {p for p in ns["loads"] if p.startswith(leak_check.SYSTEM)} - system
                 require(not extra, f"{sl} {name} extra dynamic dependencies {extra}")
                 options = check_strings(name, sl, before, after)

@@ -1,0 +1,80 @@
+--- a/meson.build
++++ b/meson.build
+@@ -425,6 +425,5 @@
+     sources += files('osdep/language-mac.c',
+                      'osdep/utils-mac.c',
+-                     'osdep/mac/app_bridge.m',
+-                     'player/clipboard/clipboard-mac.m')
++                     'osdep/mac/app_bridge.m')
+     main_fn_source = files('osdep/main-fn-mac.c')
+ endif
+@@ -1581,4 +1580,5 @@
+ swift_sources = []
+ if features['cocoa'] and features['swift']
++    sources += files('player/clipboard/clipboard-mac.m')
+     swift_sources += files('osdep/mac/application.swift',
+                            'osdep/mac/app_hub.swift',
+--- a/player/clipboard/clipboard.c
++++ b/player/clipboard/clipboard.c
+@@ -40,5 +40,5 @@
+     &clipboard_backend_win32,
+ #endif
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+     &clipboard_backend_mac,
+ #endif
+--- a/osdep/mac/app_bridge.m
++++ b/osdep/mac/app_bridge.m
+@@ -97,8 +97,11 @@
+         .macos_render_timer = RENDER_TIMER_CALLBACK,
+         .macos_menu_shortcuts = true,
+         .macos_bundle_path = (char *[]){
++#if HAVE_SWIFT
+             "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/opt/local/sbin",
+-            "/opt/homebrew/bin", "/opt/homebrew/sbin", NULL
++            "/opt/homebrew/bin", "/opt/homebrew/sbin",
++#endif
++            NULL
+         },
+         .cocoa_cb_sw_renderer = -1,
+         .cocoa_cb_10bit_context = true,
+--- a/meson.build
++++ b/meson.build
+@@ -1533,2 +1533,3 @@
+ if features['videotoolbox-gl']
++    dependencies += dependency('appleframeworks', modules: ['IOSurface'])
+     sources += files('video/out/hwdec/hwdec_mac_gl.c')
+--- a/player/main.c
++++ b/player/main.c
+@@ -83,3 +83,3 @@
+ 
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+ #include "osdep/mac/app_bridge.h"
+@@ -194,3 +194,3 @@
+ 
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+     cocoa_set_input_context(NULL);
+@@ -316,3 +316,3 @@
+ 
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+     cocoa_set_input_context(mpctx->input);
+@@ -411,3 +411,3 @@
+ 
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+     mpv_handle *ctx = mp_new_client(mpctx->clients, "mac");
+--- a/input/input.c
++++ b/input/input.c
+@@ -51,3 +51,3 @@
+ 
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+ #include "osdep/mac/app_bridge.h"
+@@ -1702,3 +1702,3 @@
+ 
+-#if HAVE_COCOA
++#if HAVE_COCOA && HAVE_SWIFT
+     struct input_opts *opts = ictx->opts;

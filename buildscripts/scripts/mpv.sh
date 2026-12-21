@@ -2,7 +2,7 @@
 set -o pipefail
 
 OPTIONS=(
-	-Dauto_features=disabled -Ddefault_library=shared
+	-Dauto_features=disabled -Ddefault_library=shared -Db_lundef=true
 	-Dgpl=false -Dcplayer=false -Dlibmpv=true -Dbuild-date=true
 	-Dtests=false -Dfuzzers=false -Dlua=disabled
 	-Diconv=enabled -Duchardet=enabled -Dzlib=enabled
@@ -13,7 +13,7 @@ OPTIONS=(
 # The iOS and macOS VideoToolbox GL sources both implement vt_gl_init.
 case "${SLICE%-*}" in
 	ios|iossimulator)
-		OPTIONS+=(-Db_lundef=true -Daudiounit=enabled -Dios-gl=enabled -Dcoreaudio=disabled
+		OPTIONS+=(-Daudiounit=enabled -Dios-gl=enabled -Dcoreaudio=disabled
 			-Dcocoa=disabled -Dgl-cocoa=disabled -Dvideotoolbox-gl=disabled)
 		;;
 	macos)

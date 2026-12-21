@@ -126,6 +126,7 @@ prepare() {
 		echo "${v_mpv#v}-g${revision:0:9}" >"$dest/MPV_VERSION"
 		apply_patches mpv "$dest" \
 			mpv-darwin-objc.patch \
+			mpv-cocoa-without-swift.patch \
 			mpv_fence_leak-fix.patch \
 			mpv-coreaudio-af067b5.patch \
 			mpv-coreaudio-c5d391a.patch \
