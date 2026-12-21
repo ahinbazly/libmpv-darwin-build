@@ -1,6 +1,6 @@
 #!/bin/bash -e
 # Download, verify (sha256 of the archive) and prepare sources into deps/src/<pkg>.
-# Source preparation mirrors the Nix `patchedSource` derivations of 0.6.6-subx1.
+# Patches and pinned submodules are applied before locking the source trees.
 #   ./download.sh [pkg...]
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -24,8 +24,13 @@ fetch() {
 
 # Hash of everything that defines a prepared source tree.
 prep_hash() {
-	local pkg="$1"
+	local pkg="$1" version="v_$1"
 	{
+		echo "${!version}"
+		if [ "$pkg" == libplacebo ]; then
+			echo "$v_glad $url_glad $sha256_glad"
+			echo "$v_fast_float $url_fast_float $sha256_fast_float"
+		fi
 		echo "$(eval echo "\$url_$pkg") $(eval echo "\$sha256_$pkg")"
 		[ "$pkg" == libpng ] && echo "$url_libpng_wrap $sha256_libpng_wrap fp.h->math.h"
 		cat "$BS_DIR/download.sh"
@@ -46,7 +51,7 @@ apply_patches() {
 	shift 2
 	for p in "$@"; do
 		log "  patch $pkg: $p"
-		patch -d "$dir" -p1 --forward --batch <"$BS_DIR/patches/$pkg/$p"
+		patch -d "$dir" -F 0 -p1 --forward --batch <"$BS_DIR/patches/$pkg/$p"
 	done
 }
 
@@ -60,6 +65,10 @@ prepare() {
 	h="$(prep_hash "$pkg")"
 	if [ -f "$stamp" ] && [ "$(cat "$stamp")" == "$h" ]; then
 		return 0
+	fi
+	# Unlock stale trees only after the preparation stamp check.
+	if [ -d "$dest" ]; then
+		chmod -R u+w "$dest"
 	fi
 	archive="$(fetch "$pkg-$(eval echo "\$v_$pkg").archive" "$url" "$sha")"
 	log "Preparing $pkg"
@@ -83,11 +92,22 @@ prepare() {
 		sed -i '' 's|#      include <fp.h>|#      include <math.h>|g' "$dest/pngpriv.h"
 		grep -q '#      include <fp.h>' "$dest/pngpriv.h" && die "libpng fp.h rewrite failed"
 		;;
+	libplacebo)
+		local glad fast_float
+		glad="$(fetch "glad-$v_glad.archive" "$url_glad" "$sha256_glad")"
+		fast_float="$(fetch "fast_float-$v_fast_float.archive" "$url_fast_float" "$sha256_fast_float")"
+		extract_to "$archive" "$dest"
+		extract_to "$glad" "$dest/3rdparty/glad"
+		extract_to "$fast_float" "$dest/3rdparty/fast_float"
+		[ -f "$dest/3rdparty/glad/glad/__main__.py" ] &&
+			[ -f "$dest/3rdparty/fast_float/include/fast_float/fast_float.h" ] ||
+			die "incomplete libplacebo submodules"
+		;;
 	ffmpeg)
 		extract_to "$archive" "$dest"
+		# ffbuild/version.sh gives VERSION priority over git describe.
+		echo "$v_ffmpeg" >"$dest/VERSION"
 		apply_patches ffmpeg "$dest" \
-			ffmpeg-fix-vp9-hwaccel.patch \
-			ffmpeg-fix-hls-mp4-seek.patch \
 			ffmpeg-fix-ios-hdr-texture.patch \
 			ffmpeg-fix-dash-base-url-escape.patch \
 			ffmpeg-hls-kazumi-combined.patch
@@ -100,26 +120,28 @@ prepare() {
 		;;
 	mpv)
 		extract_to "$archive" "$dest"
-		apply_patches mpv "$dest" mpv-fix-missing-objc.patch
+		# common/meson.build prefixes the archive fallback with "v".
+		local revision="${url_mpv##*/}"
+		echo "${v_mpv#v}-g${revision:0:9}" >"$dest/MPV_VERSION"
+		apply_patches mpv "$dest" \
+			mpv-darwin-objc.patch \
+			mpv_fence_leak-fix.patch \
+			mpv-coreaudio-af067b5.patch \
+			mpv-coreaudio-c5d391a.patch \
+			mpv-coreaudio-3dae21b.patch
 		;;
 	*)
 		extract_to "$archive" "$dest"
 		;;
 	esac
 	# Sources are shared by all slices and built out of tree; keep them read-only.
-	chmod -R a-w "$dest"
-	chmod u+w "$dest"
 	echo "$h" >"$stamp"
-	chmod a-w "$stamp"
+	chmod -R a-w "$dest"
 }
 
 mkdir -p "$WORK_TMP"
 targets=("$@")
 [ ${#targets[@]} -eq 0 ] && targets=("${packages[@]}")
 for pkg in "${targets[@]}"; do
-	if [ -d "$SRC_DIR/$pkg" ] && [ ! -w "$SRC_DIR/$pkg/.subx-prepared" ] && [ -f "$SRC_DIR/$pkg/.subx-prepared" ]; then
-		[ "$(cat "$SRC_DIR/$pkg/.subx-prepared")" == "$(prep_hash "$pkg")" ] && continue
-		chmod -R u+w "$SRC_DIR/$pkg"
-	fi
 	prepare "$pkg"
 done

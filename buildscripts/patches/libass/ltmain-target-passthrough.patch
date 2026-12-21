@@ -1,6 +1,6 @@
 --- a/ltmain.sh
 +++ b/ltmain.sh
-@@ -7154,7 +7154,7 @@
+@@ -7362,7 +7362,7 @@
        # Tru64 UNIX uses -model [arg] to determine the layout of C++
        # classes, name mangling, and exception handling.
        # Darwin uses the -arch flag to determine output architecture.

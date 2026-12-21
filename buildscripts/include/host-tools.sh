@@ -11,13 +11,14 @@ if [ "${1:-}" == "--setup" ]; then
 	command -v "$py" >/dev/null || die "$py not found"
 	rm -rf "$VENV_DIR"
 	"$py" -m venv "$VENV_DIR"
-	"$VENV_DIR/bin/pip" install -q "meson==$v_host_meson" "cmake==$v_host_cmake"
+	"$VENV_DIR/bin/pip" install -q "meson==$v_host_meson" "cmake==$v_host_cmake" jinja2
 fi
 
 fail=0
 check() { if ! "$@"; then fail=1; fi; }
 
 [ -x "$VENV_DIR/bin/meson" ] || die "no venv; run: include/host-tools.sh --setup"
+check "$VENV_DIR/bin/python3" -c 'import jinja2, sys; sys.exit(sys.version_info[:2] != (3, 14))'
 mv="$("$VENV_DIR/bin/meson" --version)"
 cv="$("$VENV_DIR/bin/cmake" --version | head -1 | awk '{print $3}')"
 [ "$mv" == "$v_host_meson" ] || { echo "meson $mv != $v_host_meson"; fail=1; }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Dependency pins for the video-default graph.
-# Phase 1: identical to packages.lock.nix at tag 0.6.6-subx1 (a62a349).
+# Supporting libraries retain the 0.6.6-subx2 release archives.
 # sha256 is the hash of the downloaded archive (not of the extracted tree).
 
 v_dav1d=1.2.1
@@ -43,16 +43,28 @@ v_uchardet=0.0.8
 url_uchardet=https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz
 sha256_uchardet=e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0
 
-v_ffmpeg=6.0
-url_ffmpeg=https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz
-sha256_ffmpeg=57be87c22d9b49c112b6d24bc67d42508660e6b718b3db89c44e47e289137082
+v_ffmpeg=n7.1.3
+url_ffmpeg=https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/f46e514491172d15bd74b4abb1814cd2f05a763e
+sha256_ffmpeg=1fa39b5a6ae9ac02c2cf280ec5cc8321a0dd0b9ab34b6c73133cafccaf5dfa79
 
-v_mpv=0.36.0
-url_mpv=https://github.com/mpv-player/mpv/archive/refs/tags/v0.36.0.tar.gz
-sha256_mpv=29abc44f8ebee013bb2f9fe14d80b30db19b534c679056e4851ceadf5a5e8bf6
+v_libplacebo=7.365.0
+url_libplacebo=https://codeload.github.com/haasn/libplacebo/tar.gz/d4624cbfb37fdef337a7da5794b66202671a89cd
+sha256_libplacebo=8370e47a802f653040b116b3849b3c257f5defaa4b247172c7ca40df637293de
+
+v_glad=73db193f853e2ee079bf3ca8a64aa2eaf6459043
+url_glad=https://codeload.github.com/Dav1dde/glad/tar.gz/$v_glad
+sha256_glad=33dbeae44d8315ece57e14eba4b1b4a02ac5406d1c4f49cd20048c91522a6b9a
+
+v_fast_float=97b54ca9e75f5303507699d27c6b4f4efe4641a1
+url_fast_float=https://codeload.github.com/fastfloat/fast_float/tar.gz/$v_fast_float
+sha256_fast_float=2b132274539286e41f37857cac22aa8441d21bd86d55de825a3342b149f66801
+
+v_mpv=v0.41.0-110
+url_mpv=https://codeload.github.com/mpv-player/mpv/tar.gz/32a164cc017acab50389f2194f720ccfd0b01a28
+sha256_mpv=32be3dc8bbf938c71c674375670b88fa9d0ae098f618672615cb8af9275e3568
 
 ## Build order (topological)
-packages=(dav1d mbedtls libxml2 fribidi harfbuzz libpng freetype libass uchardet ffmpeg mpv)
+packages=(dav1d mbedtls libxml2 fribidi harfbuzz libpng freetype libass uchardet ffmpeg libplacebo mpv)
 
 ## Direct dependencies
 dep_dav1d=()
@@ -65,7 +77,8 @@ dep_freetype=(harfbuzz libpng)
 dep_libass=(fribidi harfbuzz freetype)
 dep_uchardet=()
 dep_ffmpeg=(mbedtls dav1d libxml2)
-dep_mpv=(ffmpeg uchardet libass)
+dep_libplacebo=()
+dep_mpv=(libplacebo ffmpeg uchardet libass)
 
 ## Order in which mk-out-libs collected dylibs
 libs_order=(mpv ffmpeg mbedtls dav1d libxml2 uchardet libass harfbuzz fribidi freetype libpng)

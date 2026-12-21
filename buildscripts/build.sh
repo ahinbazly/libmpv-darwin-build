@@ -4,7 +4,7 @@
 #   ./build.sh [--target ios|macos|all] [--slice <slice>]... [--from <pkg>] [--only <pkg>]
 #              [--clean] [--version <v>] [--jobs <n>] [--skip-bundle]
 #
-# Slices: ios-arm64 iossimulator-arm64 iossimulator-amd64 macos-arm64 macos-amd64
+# Slices: ios-arm64 iossimulator-arm64 macos-arm64 macos-amd64
 
 set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"

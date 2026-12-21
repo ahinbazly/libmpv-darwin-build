@@ -123,7 +123,7 @@ def check_makefile_replay(r, new_tar, os_name, subx_root):
         subprocess.run(["sh", str(script), "Frameworks/Mpv.xcframework", "Frameworks/.symlinks/mpv"], cwd=td, check=True)
         links = {p.name: os.readlink(p) for p in sorted((fw / ".symlinks/mpv").iterdir())}
         expected = (
-            {"ios": "../../Mpv.xcframework/ios-arm64", "ios-simulator": "../../Mpv.xcframework/ios-arm64_x86_64-simulator"}
+            {"ios": "../../Mpv.xcframework/ios-arm64", "ios-simulator": "../../Mpv.xcframework/ios-arm64-simulator"}
             if os_name == "ios"
             else {"macos": "../../Mpv.xcframework/macos-arm64_x86_64"}
         )

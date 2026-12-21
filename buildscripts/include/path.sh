@@ -63,8 +63,10 @@ setup_host_bin() {
 	[ -x "$VENV_DIR/bin/meson" ] || die "missing $VENV_DIR (run include/host-tools.sh --setup)"
 	ln -s "$VENV_DIR/bin/meson" "$HOST_BIN/meson"
 	ln -s "$VENV_DIR/bin/cmake" "$HOST_BIN/cmake"
-	ln -s "$VENV_DIR/bin/python3" "$HOST_BIN/python3"
-	ln -s "$VENV_DIR/bin/python3" "$HOST_BIN/python"
+	# A symlink outside .venv can bypass Python's pyvenv.cfg lookup.
+	printf '%s\n' '#!/bin/sh' 'exec "$BS_DIR/.venv/bin/python3" "$@"' >"$HOST_BIN/python3"
+	chmod +x "$HOST_BIN/python3"
+	ln -s python3 "$HOST_BIN/python"
 	local tool real
 	for tool in ninja pkg-config; do
 		real="$(command -v "$tool" || true)"
@@ -83,6 +85,8 @@ run_sanitized() {
 	env -i \
 		HOME="$HOME" \
 		USER="${USER:-}" \
+		SOURCE_DATE_EPOCH=315532800 \
+		TZ=UTC \
 		LANG=C \
 		LC_ALL=C \
 		TMPDIR="$WORK_TMP" \

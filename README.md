@@ -17,17 +17,17 @@ The Nix pipeline was replaced by `buildscripts/`, laid out like
 
 - Xcode 26.1.x (`DEVELOPER_DIR` defaults to `/Applications/Xcode.app/Contents/Developer`)
 - Homebrew `ninja` and `pkgconf`
-- Pinned Meson 1.6.0 and CMake 3.30.5 in a local venv:
+- Python 3.14 with Jinja2, Meson 1.6.0 and CMake 3.30.5 in a local venv:
 
 ```shell
 $ cd buildscripts
-$ ./include/host-tools.sh --setup        # PYTHON=python3.13 to override the interpreter
+$ ./include/host-tools.sh --setup
 ```
 
 ### Build
 
 ```shell
-$ ./build.sh --target all --version 0.6.6-subx1-bash.1   # all 5 slices + both tarballs
+$ ./build.sh --target all --version 0.7.0-subx2          # all 4 slices + both tarballs
 $ ./build.sh --slice ios-arm64 --skip-bundle             # one slice, no packaging
 $ ./build.sh --slice macos-arm64 --only mpv              # rebuild one package
 $ ./bundle.sh --target ios --version <v>                 # re-package cached builds
@@ -38,6 +38,28 @@ Sources are fetched into `deps/` and checked against the SHA-256 values in
 `include/depinfo.sh`. Builds run under `env -i` with a curated `PATH` and a
 per-package `PKG_CONFIG_LIBDIR`, so Homebrew libraries cannot leak in; each
 package and the final xcframeworks pass `verify/leak_check.py`.
+
+### VP9 VideoToolbox audit for FFmpeg n7.1.3
+
+Retire `ffmpeg-fix-vp9-hwaccel.patch`. At `9031e43` the Apple wrapper
+enabled the standard `vp9` decoder and the `vp9_videotoolbox` hardware
+accelerator. The patch added a separate decoder in `libavcodec/allcodecs.c`
+and moved the VideoToolbox hardware configuration from the standard
+decoder to that custom decoder in `libavcodec/vp9.c`. Only the custom
+decoder requested the Intel superframe merge workaround for FFmpeg #9599.
+
+All five baseline `config_components.h` files set `CONFIG_VP9_DECODER`,
+`CONFIG_VP9_VIDEOTOOLBOX_HWACCEL` and `CONFIG_VP9_SUPERFRAME_SPLIT_BSF`
+to 1. Both `CONFIG_VP9_VIDEOTOOLBOX_DECODER` and
+`CONFIG_VP9_SUPERFRAME_BSF` were 0. The macOS x86_64 codec and BSF lists
+confirm registration of `ff_vp9_decoder` and `ff_vp9_superframe_split_bsf`.
+
+At `f46e514`, `libavcodec/allcodecs.c:378` declares the standard decoder.
+`libavcodec/vp9.c:1832–1872` keeps its split filter and exposes
+`HWACCEL_VIDEOTOOLBOX(vp9)` on that same decoder. `configure:3118,3283–3284`
+selects the split filter for VP9 and the VP9 decoder for the accelerator.
+Retain this upstream path. The macOS x86_64 build and binary audits remain
+required. This source review does not establish Intel hardware behavior.
 
 ### Verify against a published release
 
@@ -88,8 +110,8 @@ Inclusion:
     <tr>
       <td rowspan="2"><strong>macOS</strong></td>
       <td>amd64</td>
-      <td rowspan="2"><code>10.9</code></td>
-      <td rowspan="2">Required by <code>uchardet</code></td>
+      <td rowspan="2"><code>12.0</code></td>
+      <td rowspan="2">Universal binary</td>
     </tr>
     <tr>
       <td>arm64</td>
@@ -97,19 +119,14 @@ Inclusion:
     <tr>
       <td><strong>iOS</strong></td>
       <td>arm64</td>
-      <td><code>9.0</code></td>
-      <td>Required by <code>ffmpeg</code></td>
+      <td><code>15.0</code></td>
+      <td>Device</td>
     </tr>
     <tr>
-      <td rowspan="2"><strong>iOS Simulator</strong></td>
-      <td>amd64</td>
-      <td><code>9.0</code></td>
-      <td>Required by <code>ffmpeg</code></td>
-    </tr>
-    <tr>
+      <td><strong>iOS Simulator</strong></td>
       <td>arm64</td>
-      <td><code>12.0</code></td>
-      <td>Required by <code>xcodebuild -create-xcframework</code></td>
+      <td><code>15.0</code></td>
+      <td>Apple Silicon</td>
     </tr>
   </tbody>
 </table>
@@ -141,6 +158,7 @@ flowchart LR
         A(mpv):::decoders -.-> B{{uchardet}}:::decoders
         A                 -.-> C{{libass}}:::decoders
         A                 -->  D(ffmpeg):::decoders
+        A                 -->  PL(libplacebo, static):::decoders
 
         E(fftools-ffi):::encoders --> D
 

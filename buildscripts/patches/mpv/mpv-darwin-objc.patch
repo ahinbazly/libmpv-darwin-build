@@ -1,0 +1,35 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1539,29 +1539,10 @@
+ 
+ 
+ # macOS features
+-macos_sdk_version_py = ''
++# Darwin cross files supply the target SDK and deployment flags.
++macos_sdk_version = '0.0'
+ if darwin
+-    macos_sdk_version_py = find_program(join_paths(source_root, 'TOOLS', 'macos-sdk-version.py'),
+-                                                   required: true)
+-endif
+-
+-macos_sdk_path = ''
+-macos_sdk_version = '0.0'
+-if darwin and macos_sdk_version_py.found()
+-    macos_sdk_info = run_command(macos_sdk_version_py, check: true).stdout().split(',')
+-    macos_sdk_path = macos_sdk_info[0]
+-    macos_sdk_version = macos_sdk_info[1]
+-endif
+-
+-if macos_sdk_path != ''
+-    message('Detected macOS sdk path: ' + macos_sdk_path)
+-endif
+-
+-if macos_sdk_version != '0.0'
+-    message('Detected macOS SDK: ' + macos_sdk_version)
+-    add_languages('objc', native: false)
+-    objc_link_flags = ['-isysroot', macos_sdk_path, '-L/usr/lib', '-L/usr/local/lib']
+-    add_project_link_arguments(objc_link_flags, language: ['c', 'objc'])
++    add_languages('objc', native: false, required: true)
+ endif
+ 
+ swift = get_option('swift-build').require(

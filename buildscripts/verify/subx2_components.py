@@ -10,7 +10,6 @@ from pathlib import Path
 SLICES = (
     "ios-arm64",
     "iossimulator-arm64",
-    "iossimulator-amd64",
     "macos-arm64",
     "macos-amd64",
 )
@@ -165,7 +164,7 @@ def main() -> int:
         for f in fails:
             print(f"  FAIL  {f}", file=sys.stderr)
         return 1
-    print("subx2_components: PASS (all 5 slices + runtime smoke verified)")
+    print("subx2_components: PASS (all 4 slices + runtime smoke verified)")
     return 0
 
 
