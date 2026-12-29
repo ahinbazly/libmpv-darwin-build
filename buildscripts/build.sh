@@ -56,6 +56,7 @@ for p in "$from_pkg" "$only_pkg"; do
 	[ -z "$p" ] || [[ " ${packages[*]} " == *" $p "* ]] || die "unknown package: $p"
 done
 
+die "Phase 1 sources are unpatched. Integrate the Phase 2 patch set before building."
 ./include/host-tools.sh
 setup_host_bin
 ./download.sh

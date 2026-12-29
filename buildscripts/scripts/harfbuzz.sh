@@ -23,9 +23,11 @@ setup \
 	-Dgdi=disabled \
 	-Ddirectwrite=disabled \
 	-Dcoretext=enabled \
+	-Draster=disabled -Dvector=disabled -Dgpu=disabled -Dgpu_demo=disabled \
+	-Dsubset=disabled -Dutilities=disabled -Dpng=disabled -Dzlib=disabled \
 	-Dtests=disabled \
 	-Dintrospection=disabled \
-	-Ddocs=disabled \
+	-Ddocs=disabled\
 	-Dbenchmark=disabled \
 	-Dicu_builtin=false \
 	-Dexperimental_api=false \

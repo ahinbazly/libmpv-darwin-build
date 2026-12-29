@@ -1,149 +1,104 @@
-#!/bin/bash -e
-# Download, verify (sha256 of the archive) and prepare sources into deps/src/<pkg>.
-# Patches and pinned submodules are applied before locking the source trees.
-#   ./download.sh [pkg...]
-
+#!/bin/bash
+# Prepare locked, unpatched source snapshots. No build steps run here.
+set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 . ./include/depinfo.sh
 . ./include/path.sh
+mkdir -p "$CACHE_DIR" "$SRC_DIR"
 
-fetch() {
-	local name="$1" url="$2" sha="$3"
-	local file="$CACHE_DIR/$name"
-	mkdir -p "$CACHE_DIR"
-	if [ ! -f "$file" ] || ! echo "$sha  $file" | shasum -a 256 -c --status; then
-		log "Downloading $name"
-		rm -f "$file.tmp"
-		curl -fL --retry 3 -o "$file.tmp" "$url"
-		echo "$sha  $file.tmp" | shasum -a 256 -c --status ||
-			die "sha256 mismatch for $url (expected $sha, got $(shasum -a 256 "$file.tmp" | awk '{print $1}'))"
-		mv "$file.tmp" "$file"
-	fi
-	echo "$file"
+verify_tag() {
+    local repo=repo_$1 tag=v_$1 sha=sha_$1 refs target
+    [[ $1 != uchardet ]] || return 0  # Distribution archive only.
+    refs=$(git ls-remote --exit-code "https://github.com/${!repo}.git" \
+        "refs/tags/${!tag}" "refs/tags/${!tag}^{}")
+    target=$(awk 'NR==1 {t=$1} /\^\{\}$/ {t=$1} END {print t}' <<<"$refs")
+    [[ $target == "${!sha}" ]] || die "$1 tag resolved to $target"
+    log "Verified ${!tag} $target"
 }
 
-# Hash of everything that defines a prepared source tree.
-prep_hash() {
-	local pkg="$1" version="v_$1"
-	{
-		echo "${!version}"
-		if [ "$pkg" == libplacebo ]; then
-			echo "$v_glad $url_glad $sha256_glad"
-			echo "$v_fast_float $url_fast_float $sha256_fast_float"
-		fi
-		echo "$(eval echo "\$url_$pkg") $(eval echo "\$sha256_$pkg")"
-		[ "$pkg" == libpng ] && echo "$url_libpng_wrap $sha256_libpng_wrap fp.h->math.h"
-		cat "$BS_DIR/download.sh"
-		shopt -s nullglob
-		for f in "$BS_DIR/patches/$pkg"/* "$BS_DIR/wrappers/$pkg"/*; do shasum -a 256 "$f"; done
-	} | shasum -a 256 | awk '{print $1}'
+fetch() {
+    local version=v_$1 url=url_$1 sha=sha256_$1 file
+    file="$CACHE_DIR/$1-${!version}.archive"
+    if [[ ! -f $file ]]; then
+        curl -fsSL --retry 3 -o "$file.tmp" "${!url}" || return 1
+        echo "${!sha}  $file.tmp" | shasum -a 256 -c --status || die "$1 SHA-256 mismatch"
+        mv "$file.tmp" "$file" || return 1
+    fi
+    echo "${!sha}  $file" | shasum -a 256 -c --status || die "$1 SHA-256 mismatch"
+    log "Verified $1 ${!sha}"
+    echo "$file"
+}
+
+# Entries are lock name, relative path, and a required file within the gitlink.
+modules() {
+    case "$1" in
+        libplacebo)
+            echo 'glad 3rdparty/glad glad/__main__.py'
+            echo 'fast_float 3rdparty/fast_float include/fast_float/fast_float.h'
+            echo 'jinja 3rdparty/jinja src/jinja2/__init__.py'
+            echo 'markupsafe 3rdparty/markupsafe src/markupsafe/__init__.py'
+            echo 'vulkan_headers 3rdparty/Vulkan-Headers include/vulkan/vulkan.h'
+            ;;
+        mbedtls) echo 'framework subprojects/mbedtls/framework CMakeLists.txt' ;;
+        freetype) echo 'dlg subprojects/dlg include/dlg/dlg.h' ;;
+    esac
 }
 
 extract_to() {
-	local archive="$1" dest="$2"
-	rm -rf "$dest"
-	mkdir -p "$dest"
-	tar -xf "$archive" --strip-components=1 -C "$dest"
-}
-
-apply_patches() {
-	local pkg="$1" dir="$2" p
-	shift 2
-	for p in "$@"; do
-		log "  patch $pkg: $p"
-		patch -d "$dir" -F 0 -p1 --forward --batch <"$BS_DIR/patches/$pkg/$p"
-	done
+    mkdir -p "$2"
+    tar -xf "$1" --strip-components=1 -C "$2"
 }
 
 prepare() {
-	local pkg="$1"
-	local url sha archive dest stamp h
-	url="$(eval echo "\$url_$pkg")"
-	sha="$(eval echo "\$sha256_$pkg")"
-	dest="$SRC_DIR/$pkg"
-	stamp="$dest/.subx-prepared"
-	h="$(prep_hash "$pkg")"
-	if [ -f "$stamp" ] && [ "$(cat "$stamp")" == "$h" ]; then
-		return 0
-	fi
-	# Unlock stale trees only after the preparation stamp check.
-	if [ -d "$dest" ]; then
-		chmod -R u+w "$dest"
-	fi
-	archive="$(fetch "$pkg-$(eval echo "\$v_$pkg").archive" "$url" "$sha")"
-	log "Preparing $pkg"
-	case "$pkg" in
-	mbedtls | uchardet)
-		# Meson wrapper at the root, upstream CMake project as subproject.
-		rm -rf "$dest"
-		mkdir -p "$dest/subprojects"
-		extract_to "$archive" "$dest/subprojects/$pkg"
-		cp "$BS_DIR/wrappers/$pkg/meson.build" "$dest/meson.build"
-		;;
-	libpng)
-		extract_to "$archive" "$dest"
-		local wrap tmpd
-		wrap="$(fetch "libpng-wrap-$v_libpng_wrap.zip" "$url_libpng_wrap" "$sha256_libpng_wrap")"
-		tmpd="$(mktemp -d "$WORK_TMP/libpng-wrap.XXXXXX")"
-		unzip -q "$wrap" -d "$tmpd"
-		rsync -a "$tmpd"/libpng-*/ "$dest"/
-		rm -rf "$tmpd"
-		# Newer iPhoneOS.sdk (Xcode 26+) drops <fp.h> when TARGET_OS_MAC is set.
-		sed -i '' 's|#      include <fp.h>|#      include <math.h>|g' "$dest/pngpriv.h"
-		grep -q '#      include <fp.h>' "$dest/pngpriv.h" && die "libpng fp.h rewrite failed"
-		;;
-	libplacebo)
-		local glad fast_float
-		glad="$(fetch "glad-$v_glad.archive" "$url_glad" "$sha256_glad")"
-		fast_float="$(fetch "fast_float-$v_fast_float.archive" "$url_fast_float" "$sha256_fast_float")"
-		extract_to "$archive" "$dest"
-		extract_to "$glad" "$dest/3rdparty/glad"
-		extract_to "$fast_float" "$dest/3rdparty/fast_float"
-		[ -f "$dest/3rdparty/glad/glad/__main__.py" ] &&
-			[ -f "$dest/3rdparty/fast_float/include/fast_float/fast_float.h" ] ||
-			die "incomplete libplacebo submodules"
-		apply_patches libplacebo "$dest" opengl-only.patch
-		;;
-	ffmpeg)
-		extract_to "$archive" "$dest"
-		# ffbuild/version.sh gives VERSION priority over git describe.
-		echo "$v_ffmpeg" >"$dest/VERSION"
-		apply_patches ffmpeg "$dest" \
-			ffmpeg-fix-ios-hdr-texture.patch \
-			ffmpeg-fix-dash-base-url-escape.patch \
-			ffmpeg-hls-kazumi-combined.patch
-		cp "$BS_DIR/wrappers/ffmpeg/meson.build" "$BS_DIR/wrappers/ffmpeg/meson.options" "$dest/"
-		;;
-	libass | libxml2)
-		extract_to "$archive" "$dest"
-		apply_patches "$pkg" "$dest" ltmain-target-passthrough.patch
-		cp "$BS_DIR/wrappers/$pkg/meson.build" "$dest/meson.build"
-		;;
-	mpv)
-		extract_to "$archive" "$dest"
-		# common/meson.build prefixes the archive fallback with "v".
-		local revision="${url_mpv##*/}"
-		echo "${v_mpv#v}-g${revision:0:9}" >"$dest/MPV_VERSION"
-		apply_patches mpv "$dest" \
-			mpv-darwin-objc.patch \
-			mpv-cocoa-without-swift.patch \
-			mpv_fence_leak-fix.patch \
-			mpv-coreaudio-af067b5.patch \
-			mpv-coreaudio-c5d391a.patch \
-			mpv-coreaudio-3dae21b.patch
-		;;
-	*)
-		extract_to "$archive" "$dest"
-		;;
-	esac
-	# Sources are shared by all slices and built out of tree; keep them read-only.
-	echo "$h" >"$stamp"
-	chmod -R a-w "$dest"
+    local pkg=$1 dest="$SRC_DIR/$1" archive hash module path marker f root
+    local hash_stale=0 module_archive
+    local -a archives=()
+    verify_tag "$pkg"
+    archive=$(fetch "$pkg")
+    hash=$({
+        cat download.sh include/depinfo.sh
+        for f in "wrappers/$pkg/"* "patches/$pkg/"*; do
+            if [[ -f $f ]]; then shasum -a 256 "$f"; fi
+        done
+    } | shasum -a 256 | awk '{print $1}')
+    while read -r module path marker; do
+        module_archive=$(fetch "$module")
+        archives+=("$module_archive")
+        [[ -f $dest/$path/$marker ]] || hash_stale=1
+    done < <(modules "$pkg")
+    if [[ -f $dest/.subx-prepared && $(cat "$dest/.subx-prepared") == "$hash" && $hash_stale == 0 ]]; then
+        return 0
+    fi
+    if [[ -d $dest ]]; then
+        chmod -R u+w "$dest"
+        rm -rf "$dest"
+    fi
+    root=$dest
+    case "$pkg" in
+        mbedtls|uchardet) root="$dest/subprojects/$pkg" ;;
+    esac
+    extract_to "$archive" "$root"
+    case "$pkg" in
+        mbedtls|uchardet|libpng|libass|libxml2|ffmpeg) cp "wrappers/$pkg/meson.build" "$dest/" ;;
+    esac
+    case "$pkg" in
+        ffmpeg)
+            cp wrappers/ffmpeg/meson.options "$dest/"
+            echo "$v_ffmpeg" >"$dest/VERSION" ;;
+        mpv) echo "${v_mpv#v}" >"$dest/MPV_VERSION" ;;
+    esac
+    local i=0
+    while read -r module path marker; do
+        extract_to "${archives[i]}" "$dest/$path"
+        [[ -f $dest/$path/$marker ]] || die "Incomplete $module"
+        i=$((i+1))
+    done < <(modules "$pkg")
+    echo "$hash" >"$dest/.subx-prepared"
+    chmod -R a-w "$dest"
 }
 
-mkdir -p "$WORK_TMP"
-targets=("$@")
-[ ${#targets[@]} -eq 0 ] && targets=("${packages[@]}")
-for pkg in "${targets[@]}"; do
-	prepare "$pkg"
+[[ $# -gt 0 ]] || set -- "${sources[@]}"
+for pkg in "$@"; do
+    [[ $pkg =~ ^[a-z0-9]+$ && " ${sources[*]} " == *" $pkg "* ]] || die "Unknown source: $pkg"
+    prepare "$pkg"
 done

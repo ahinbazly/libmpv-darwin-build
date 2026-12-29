@@ -6,19 +6,27 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 . ./include/depinfo.sh
 . ./include/path.sh
 
+export SOURCE_DATE_EPOCH=315532800
 if [ "${1:-}" == "--setup" ]; then
 	py="${PYTHON:-python3.14}"
 	command -v "$py" >/dev/null || die "$py not found"
 	rm -rf "$VENV_DIR"
 	"$py" -m venv "$VENV_DIR"
-	"$VENV_DIR/bin/pip" install -q "meson==$v_host_meson" "cmake==$v_host_cmake" jinja2
+	"$VENV_DIR/bin/pip" install -q "meson==$v_host_meson" "cmake==$v_host_cmake" "Jinja2==$v_host_jinja" "MarkupSafe==$v_host_markupsafe" --only-binary=:all:
 fi
 
 fail=0
 check() { if ! "$@"; then fail=1; fi; }
 
 [ -x "$VENV_DIR/bin/meson" ] || die "no venv; run: include/host-tools.sh --setup"
-check "$VENV_DIR/bin/python3" -c 'import jinja2, sys; sys.exit(sys.version_info[:2] != (3, 14))'
+check "$VENV_DIR/bin/python3" -I - "$v_host_jinja" "$v_host_markupsafe" <<'PYTHON'
+import sys
+from importlib.metadata import version
+import jinja2, markupsafe
+if sys.version_info[:2] != (3, 14) or [version('Jinja2'), version('MarkupSafe')] != sys.argv[1:]:
+    sys.exit("unexpected Python or code generation dependencies")
+print("Jinja2=%s MarkupSafe=%s" % tuple(sys.argv[1:]))
+PYTHON
 mv="$("$VENV_DIR/bin/meson" --version)"
 cv="$("$VENV_DIR/bin/cmake" --version | head -1 | awk '{print $3}')"
 [ "$mv" == "$v_host_meson" ] || { echo "meson $mv != $v_host_meson"; fail=1; }

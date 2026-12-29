@@ -22,5 +22,5 @@ cp "$SRC"/subprojects/mbedtls/include/psa/*.h "$PREFIX/include/psa/"
 find "$BUILD" -type f -name '*.dylib' -exec cp {} "$PREFIX/lib/" \;
 
 # install pkgconfig file
-sed -e "s|\${PREFIX}|$PREFIX|g" -e "s|\${VERSION}|$v_mbedtls|g" \
+sed -e "s|\${PREFIX}|$PREFIX|g" -e "s|\${VERSION}|${v_mbedtls#v}|g" \
 	"$BS_DIR/wrappers/mbedtls/mbedtls.pc.in" >"$PREFIX/lib/pkgconfig/mbedtls.pc"
