@@ -330,7 +330,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--baseline", required=True)
     ap.add_argument("--new")
-    ap.add_argument("--upgrade", action="store_true", help="enforce the Darwin 0.7.0-subx2 contract")
+    ap.add_argument("--upgrade", action="store_true", help="enforce the Darwin 0.42.subx.3.0 contract")
     ap.add_argument("--dry-run", action="store_true", help="validate the baseline only")
     ap.add_argument("--build-root", default="build", help="Ninja trees for upgrade linker checks")
     ap.add_argument("--subx-root", default=os.environ.get("SUBX_ROOT", str(Path.home() / "FlutterProjects/subx_player")))
@@ -355,8 +355,8 @@ def main():
     r = Report()
     if a.upgrade:
         try:
-            if a.new and nm["ver"] != "0.7.0-subx2":
-                raise ValueError("expected a 0.7.0-subx2 candidate")
+            if bm["ver"] != "0.7.0-subx2" or (a.new and nm["ver"] != "0.42.subx.3.0"):
+                raise ValueError("expected 0.7.0-subx2 baseline and 0.42.subx.3.0 candidate")
             upgrade.audit(r, a, bm["os"])
             if a.new:
                 check_makefile_replay(r, a.new, nm["os"], a.subx_root, upgrading=True)

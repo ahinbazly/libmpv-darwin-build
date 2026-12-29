@@ -14,6 +14,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from subx2_components import check_runtime, LIST_LINE_RE
+from artifacts import SDK, verify
 from upgrade import FRAMEWORKS, BASE_SHA, manifest
 
 ARCH = platform.machine()
@@ -21,12 +22,12 @@ SLICE = "macos-" + {"arm64": "arm64", "x86_64": "amd64"}[ARCH]
 
 
 def baseline_headers(dest):
-    # --clean replaces the old prefix. Use the verified 0.36/6.0 archives and
+    # --clean replaces the old prefix. Use the verified 0.41/7.1 archives and
     # recreate FFmpeg's two public avconfig.h defines from the captured slice.
     for archive, digest, dirs in [
-        ("mpv-0.36.0", "29abc44f8ebee013bb2f9fe14d80b30db19b534c679056e4851ceadf5a5e8bf6",
-         {"libmpv": "mpv"}),
-        ("ffmpeg-6.0", "57be87c22d9b49c112b6d24bc67d42508660e6b718b3db89c44e47e289137082",
+        ("mpv-v0.41.0-110", "32be3dc8bbf938c71c674375670b88fa9d0ae098f618672615cb8af9275e3568",
+         {"include/mpv": "mpv"}),
+        ("ffmpeg-n7.1.3", "1fa39b5a6ae9ac02c2cf280ec5cc8321a0dd0b9ab34b6c73133cafccaf5dfa79",
          {d: d for d in "libavcodec libavformat libavfilter libavutil libswscale libswresample".split()}),
     ]:
         path = Path("deps/cache") / (archive + ".archive")
@@ -35,10 +36,10 @@ def baseline_headers(dest):
         with tarfile.open(path) as src:
             for member in src:
                 parts = Path(member.name).parts
-                if member.isfile() and len(parts) == 3 and parts[1] in dirs and member.name.endswith(".h"):
-                    folder = dest / dirs[parts[1]]
+                if member.isfile() and "/".join(parts[1:-1]) in dirs and member.name.endswith(".h"):
+                    folder = dest / dirs["/".join(parts[1:-1])]
                     folder.mkdir(exist_ok=True)
-                    (folder / parts[2]).write_bytes(src.extractfile(member).read())
+                    (folder / parts[-1]).write_bytes(src.extractfile(member).read())
     cfg = (Path("deps/baseline") / SLICE / "config.h").read_text()
     macros = re.findall(r"^#define (HAVE_(?:BIGENDIAN|FAST_UNALIGNED)) ([01])$", cfg, re.M)
     if len(macros) != 2:
@@ -71,8 +72,10 @@ def run_one(directory, archive, candidate, timeout):
         if {p.name for p in fw.iterdir()} != {f"{n}.xcframework" for n in FRAMEWORKS}:
             sys.exit("expected exactly 18 xcframeworks")
         if candidate:
-            prefix = Path("prefix") / SLICE
-            headers = [prefix / lib / "include" for lib in ("mpv", "ffmpeg")]
+            verify(archive.parent)
+            with tarfile.open(archive.parent / (SDK + ".tar.gz")) as src:
+                src.extractall(work, filter="data")
+            headers = [work / SDK / SLICE / "include"]
         else:
             headers = baseline_headers(work)
         exe = work / "mpv_smoke"
@@ -88,7 +91,7 @@ def run_one(directory, archive, candidate, timeout):
         subprocess.run(cmd, check=True)
         with (directory / "output.txt").open("w") as out, (directory / "dyld.txt").open("w") as err:
             try:
-                proc = subprocess.run([exe, work] + (["--upgrade"] if candidate else []),
+                proc = subprocess.run([exe, work] + (["--upgrade"] if candidate else ["--baseline"]),
                                       env={**os.environ, "DYLD_PRINT_LIBRARIES": "1"},
                                       stdout=out, stderr=err, timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -98,6 +101,13 @@ def run_one(directory, archive, candidate, timeout):
         if proc.returncode:
             sys.exit(f"{directory}: exit {proc.returncode}")
         check_images(directory, work, expected)
+        if candidate:
+            probe = work / "network"
+            cmd[cmd.index(exe)] = probe
+            cmd[cmd.index("verify/smoke/mpv_smoke.c")] = "verify/smoke/network.c"
+            subprocess.run(cmd, check=True)
+            subprocess.run([sys.executable, Path(__file__).with_name("network.py").resolve(), probe],
+                           check=True, cwd=work, timeout=120)
     output = (directory / "output.txt").read_text().splitlines(keepends=True)
     if not output or output[-1].strip() != "result: PASS (0 failures)":
         sys.exit(f"{directory}: missing successful completion")
@@ -125,14 +135,14 @@ def main():
             check_runtime(a.out / "baseline/output.txt", a.out / "new/output.txt")
         except ValueError as exc:
             sys.exit(f"runtime parity failed: {exc}")
-        if "ffmpeg-version: n7.1.3\n" not in after or not re.search(r"^mpv-version: mpv v0\.41\.\d+", "".join(after), re.M):
+        if "ffmpeg-version: n9.1\n" not in after or not re.search(r"^mpv-version: mpv v0\.42\.\d+", "".join(after), re.M):
             sys.exit("wrong upgrade versions")
 
     def comparable(lines):
         for line in lines:
             if (a.upgrade or a.allow_list_additions) and LIST_LINE_RE.match(line):
                 continue
-            if a.upgrade and line.startswith(("client-api-version:", "mpv-version:", "ffmpeg-version:")):
+            if a.upgrade and line.startswith(("client-api-version:", "mpv-version:", "ffmpeg-version:", "libass-version:", "registered ")):
                 continue
             yield line
 

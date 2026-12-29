@@ -171,4 +171,16 @@ if [ $skip_bundle -eq 0 ] && [ -z "$only_pkg" ]; then
 		./bundle.sh --target "$t" --version "$version"
 	done
 fi
+if [[ $target == all && $version == 0.42.subx.3.0 && $skip_bundle == 0 && -z $only_pkg ]]; then
+    for t in ios macos; do
+        "$VENV_DIR/bin/python3" verify/parity_audit.py --upgrade \
+            --baseline "deps/baseline/libmpv-xcframeworks_0.7.0-subx2_${t}-universal-video-default.tar.gz" \
+            --new "$OUT_ROOT/libmpv-xcframeworks_${version}_${t}-universal-video-default.tar.gz" \
+            --json "$OUT_ROOT/work/parity-$t.json"
+    done
+    "$VENV_DIR/bin/python3" packaging/release.py
+    verify/smoke/run_smoke.sh --upgrade deps/baseline/*0.7.0-subx2_macos*.tar.gz "$OUT_ROOT/libmpv-xcframeworks_${version}_macos-universal-video-default.tar.gz"
+    "$VENV_DIR/bin/python3" verify/subx2_components.py \
+        --smoke-baseline out/smoke/baseline/output.txt --smoke-output out/smoke/new/output.txt
+fi
 log "done"

@@ -5,6 +5,8 @@ import argparse
 import os
 import re
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 import macho
@@ -61,6 +63,26 @@ def problems(data, allow_root=None):
         yield f"contains {path}"
 
 
+def archive_problems(path):
+    """Scan decompressed member bytes without extracting paths or following links."""
+    def scan(name, data):
+        if macho.is_macho(data[:4]):
+            for problem in problems(data):
+                yield f"{name}: {problem}"
+        elif leaks := forbidden(data):
+            yield f"{name}: {leaks}"
+
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                yield from scan(item.filename, archive.read(item))
+    else:
+        with tarfile.open(path) as archive:
+            for item in archive:
+                data = archive.extractfile(item).read() if item.isfile() else item.linkname.encode()
+                yield from scan(item.name, data)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     group = ap.add_mutually_exclusive_group(required=True)
@@ -85,6 +107,13 @@ def main():
         for f in path.rglob("*") if path.is_dir() else [path]:
             if f.is_symlink() or not f.is_file():
                 continue
+            if a.mode == "final" and f.name.endswith((".zip", ".tar.gz", ".h")):
+                checked += 1
+                issues = forbidden(f.read_bytes()) if f.suffix == ".h" else archive_problems(f)
+                for issue in issues:
+                    print(f"LEAK: {f}: {issue}", file=sys.stderr)
+                    errors += 1
+                continue
             with f.open("rb") as src:
                 if not macho.is_macho(src.read(4)):
                     continue
@@ -95,7 +124,7 @@ def main():
                     errors += 1
     if a.mode == "final" and not checked:
         ap.error("no final Mach-O files")
-    print(f"leak-check ({a.mode}): {checked} Mach-O files, {errors} problems", file=sys.stderr)
+    print(f"leak-check ({a.mode}): {checked} inputs, {errors} problems", file=sys.stderr)
     return int(bool(errors))
 
 

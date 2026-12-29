@@ -7,9 +7,12 @@
 // subtitle path). Exit code is non-zero on any hard failure.
 
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <mpv/client.h>
 #include <libavformat/avformat.h>
 #include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 #include <stdint.h>
@@ -199,10 +202,66 @@ static int write_srt_cp1251(const char *path) {
     return fclose(f);
 }
 
+// Exercise a real Layer 2 audio path without any external media.
+static int media_ops(void) {
+#define OK(expr) do { if (!(expr)) { fprintf(stderr, "media: %s\n", #expr); return 0; } } while (0)
+    AVFilterGraph *graph = avfilter_graph_alloc();
+    AVFilterContext *src, *volume, *sink;
+    OK(graph);
+    OK(avfilter_graph_create_filter(&src, avfilter_get_by_name("abuffer"), "input",
+        "time_base=1/16000:sample_rate=16000:sample_fmt=s16:channel_layout=mono", NULL, graph) >= 0);
+    OK(avfilter_graph_create_filter(&volume, avfilter_get_by_name("volume"), "half",
+        "volume=0.5:precision=fixed", NULL, graph) >= 0);
+    OK(avfilter_graph_create_filter(&sink, avfilter_get_by_name("abuffersink"), "output", NULL, NULL, graph) >= 0);
+    OK(avfilter_link(src, 0, volume, 0) >= 0 && avfilter_link(volume, 0, sink, 0) >= 0);
+    OK(avfilter_graph_config(graph, NULL) >= 0);
+    AVFrame *frame = av_frame_alloc();
+    OK(frame);
+    frame->format = AV_SAMPLE_FMT_S16;
+    frame->sample_rate = 16000;
+    av_channel_layout_default(&frame->ch_layout, 1);
+    frame->nb_samples = 320;
+    frame->pts = 0;
+    OK(av_frame_get_buffer(frame, 0) >= 0);
+    for (int i = 0; i < 320; ++i) ((int16_t *)frame->data[0])[i] = 1000;
+    OK(av_buffersrc_add_frame(src, frame) >= 0);
+    OK(av_buffersink_get_frame(sink, frame) >= 0 && ((int16_t *)frame->data[0])[0] == 500);
+    const AVCodec *codec = avcodec_find_encoder_by_name("pcm_s16le");
+    AVCodecContext *enc = avcodec_alloc_context3(codec);
+    OK(codec && enc);
+    enc->sample_rate = 16000;
+    enc->sample_fmt = AV_SAMPLE_FMT_S16;
+    enc->time_base = (AVRational){1, 16000};
+    av_channel_layout_default(&enc->ch_layout, 1);
+    OK(avcodec_open2(enc, codec, NULL) >= 0);
+    AVFormatContext *output = NULL;
+    OK(avformat_alloc_output_context2(&output, NULL, "wav", NULL) >= 0);
+    AVStream *stream = avformat_new_stream(output, NULL);
+    OK(stream && avcodec_parameters_from_context(stream->codecpar, enc) >= 0);
+    stream->time_base = enc->time_base;
+    OK(avio_open_dyn_buf(&output->pb) >= 0 && avformat_write_header(output, NULL) >= 0);
+    AVPacket *packet = av_packet_alloc();
+    OK(packet && avcodec_send_frame(enc, frame) >= 0 && avcodec_receive_packet(enc, packet) >= 0);
+    OK(packet->size == 640 && av_interleaved_write_frame(output, packet) >= 0);
+    OK(av_write_trailer(output) >= 0);
+    uint8_t *bytes = NULL;
+    int size = avio_close_dyn_buf(output->pb, &bytes);
+    OK(size > 640 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WAVE", 4));
+    av_free(bytes);
+    av_packet_free(&packet);
+    avformat_free_context(output);
+    avcodec_free_context(&enc);
+    av_frame_free(&frame);
+    avfilter_graph_free(&graph);
+    return 1;
+#undef OK
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    int upgrade = argc == 3 && strcmp(argv[2], "--upgrade") == 0;
-    if (argc != 2 && !upgrade) {
+    int upgrade = argc == 2 || (argc == 3 && strcmp(argv[2], "--upgrade") == 0);
+    int built = 0;
+    if (!upgrade && !(argc == 3 && !strcmp(argv[2], "--baseline"))) {
         fprintf(stderr, "usage: %s <workdir>\n", argv[0]);
         return 2;
     }
@@ -241,10 +300,42 @@ int main(int argc, char **argv) {
     }
     puts("mpv_create: OK\nmpv_initialize: OK");
     if (upgrade) {
+        check(media_ops(), "volume, PCM encoder and WAV muxer");
+        check(api == 0x00020006, "Client API 2.6");
+        mpv_handle *client = mpv_create_client(ctx, "cue");
+        check(client != NULL, "cue client");
+        if (client) {
+            mpv_wakeup(client);
+            mpv_wait_event(client, 0);
+            mpv_destroy(client);
+        }
+#define MATCH(lib, LIB, major) check(lib##_version() == LIB##_VERSION_INT && (lib##_version() >> 16) == major, #lib)
+        MATCH(avcodec, LIBAVCODEC, 63);
+        MATCH(avformat, LIBAVFORMAT, 63);
+        MATCH(avutil, LIBAVUTIL, 61);
+        MATCH(avfilter, LIBAVFILTER, 12);
+        MATCH(swscale, LIBSWSCALE, 10);
+        MATCH(swresample, LIBSWRESAMPLE, 7);
+        void *iter = NULL;
+        const AVCodec *codec;
+        while ((codec = av_codec_iterate(&iter)))
+            printf("registered %s %s\n", av_codec_is_encoder(codec) ? "encoder" : "decoder", codec->name);
+        iter = NULL;
+        const AVFilter *filter;
+        while ((filter = av_filter_iterate(&iter)))
+            printf("registered filter %s\n", filter->name);
+        iter = NULL;
+        const AVOutputFormat *mux;
+        while ((mux = av_muxer_iterate(&iter)))
+            printf("registered muxer %s\n", mux->name);
+        iter = NULL;
+        const AVBitStreamFilter *bsf;
+        while ((bsf = av_bsf_iterate(&iter)))
+            printf("registered bsf %s\n", bsf->name);
         char *version = mpv_get_property_string(ctx, "mpv-version");
-        check(version && strncmp(version, "mpv v0.41.", 10) == 0, "mpv 0.41.x");
+        check(version && strcmp(version, "mpv v0.42.0") == 0, "mpv v0.42.0");
         mpv_free(version);
-        check(strcmp(av_version_info(), "n7.1.3") == 0, "FFmpeg n7.1.3");
+        check(strcmp(av_version_info(), "n9.1") == 0, "FFmpeg n9.1");
         check(avfilter_get_by_name("aresample") != NULL, "aresample filter");
         check(av_find_input_format("amr") != NULL, "amr demuxer");
     }
@@ -274,6 +365,7 @@ int main(int argc, char **argv) {
         }
         if (ev->event_id == MPV_EVENT_LOG_MESSAGE) {
             mpv_event_log_message *m = ev->data;
+            if (strstr(m->text, "built on Jan  1 1980 00:00:00")) built = 1;
             const char *p = strstr(m->text, "Using subtitle charset: ");
             if (p) {
                 snprintf(charset, sizeof(charset), "%s", p + strlen("Using subtitle charset: "));
@@ -303,6 +395,7 @@ int main(int argc, char **argv) {
     printf("file-loaded: %s\n", loaded ? "yes" : "no");
     printf("sub-charset-detected: %s\n", charset);
     printf("first-sub-text: %s\n", sub_text[0] ? sub_text : "(none)");
+    if (upgrade) check(built, "deterministic built on timestamp");
     check(ended, "playback ended");
     check(loaded, "file loaded");
     check(strcasecmp(charset, "WINDOWS-1251") == 0 || strcasecmp(charset, "CP1251") == 0,

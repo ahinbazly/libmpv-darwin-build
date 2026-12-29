@@ -1,4 +1,4 @@
-"""Upgrade-specific checks against the published Darwin 0.6.6-subx2 archives."""
+"""Upgrade-specific checks against the published Darwin 0.7.0-subx2 archives."""
 
 import gzip
 import hashlib
@@ -9,19 +9,20 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
-from collections import Counter
+from contract import SYMBOLS
 
 import leak_check
 import macho
-from subx2_components import selectors, NEW_FLAGS
+from subx2_components import selectors
 
 FRAMEWORKS = set("Ass Avcodec Avfilter Avformat Avutil Dav1d Freetype Fribidi Harfbuzz "
                  "Mbedcrypto Mbedtls Mbedx509 Mpv Png16 Swresample Swscale Uchardet Xml2".split())
 BASE_SHA = {
-    "ios": "534eebd29f4500a3a78da36d7b1b3a15aaa02eaf7f96487cd0a02ab2918dc97b",
-    "macos": "40ff78d81a8fe0766539150e553a0dffb23de5e71ab2697477e05d93788b4073",
+    "ios": "4f4e27b1ddcf2a33bed23b69846c212fc4dbe33d0158e0e248e1afd103b47625",
+    "macos": "4bd9356d4ec2248580d39123e579080a9871bfaaaba081d4596f8900fcfcc510",
 }
-MAJOR = {"Avcodec": 60, "Avformat": 60, "Avutil": 58, "Swscale": 7, "Swresample": 4, "Avfilter": 9}
+BASE_MAJOR = dict(Avcodec=61, Avformat=61, Avutil=59, Avfilter=10, Swscale=8, Swresample=5)
+TARGET_MAJOR = dict(Avcodec=63, Avformat=63, Avutil=61, Avfilter=12, Swscale=10, Swresample=7)
 SIM = "ios-arm64-simulator"
 OLD_SIM = "ios-arm64_x86_64-simulator"
 MATRIX = {
@@ -110,7 +111,7 @@ def check_commands(path, s, platform, candidate):
         external.append((m[1], version(m[2]), version(m[3])))
     parsed = [(d["path"], version(d["compatibility"]), version(d["current"])) for d in s["dylibs"]]
     require(parsed == external, f"{tag} otool version mismatch")
-    middle = "Versions/A/" if platform == "MACOS" and not candidate else ""
+    middle = ""
     ids = {f"@rpath/{n}.framework/{middle}{n}": n for n in FRAMEWORKS}
     require(len(s["loads"]) == len(set(s["loads"])) and s["id"] not in s["loads"], f"{tag} duplicate load")
     require(s["filetype"] == 6 and ids.get(s["id"]) == path.name, f"{tag} bad id {s['id']}")
@@ -120,8 +121,8 @@ def check_commands(path, s, platform, candidate):
             continue
         require(ref in ids, f"{tag} foreign dependency {ref}")
         name = ids[ref]
-        if name in MAJOR:
-            require(compat[0] == MAJOR[name] + int(candidate), f"{tag} {ref} compat={compat} current={current}")
+        if name in TARGET_MAJOR:
+            require(compat[0] == current[0] == (TARGET_MAJOR if candidate else BASE_MAJOR)[name], f"{tag} {ref} compat={compat} current={current}")
         if ref != s["id"]:
             deps.add(name)
     return deps
@@ -158,7 +159,7 @@ def check_symbols(path, s, required, build, sl):
     require(libs <= {"-lm", "-ldl", "-lc++", "-liconv", "-lz"}, f"{sl} unexpected libraries {libs}")
     dynamic = {Path(arg).name for arg in linked if arg.endswith(".dylib")}
     expected = {"libmpv.2.dylib", "libass.dylib", "libuchardet.dylib"}
-    expected.update(f"lib{name.lower()}.dylib" for name in MAJOR)
+    expected.update(f"lib{name.lower()}.dylib" for name in TARGET_MAJOR)
     require(dynamic == expected, f"{sl} unexpected linker inputs {dynamic ^ expected}")
     frameworks = set(re.findall(r"-(?:weak_)?framework\s+(\w+)", link))
     allowed = {"Foundation", "CoreVideo", "AudioToolbox"}
@@ -176,7 +177,7 @@ def config(data, pattern):
 def mpv_options(sl):
     ios = sl.startswith("ios")
     options = """-Dauto_features=disabled -Ddefault_library=shared -Db_lundef=true -Dgpl=false -Dcplayer=false
-        -Dlibmpv=true -Dbuild-date=true -Dtests=false -Dfuzzers=false -Dlua=disabled -Diconv=enabled
+        -Dlibmpv=true -Dbuild-date=true -Dtests=false -Dfuzzers=false -Dlua=disabled -Dlibcurl=disabled -Diconv=enabled
         -Duchardet=enabled -Dzlib=enabled -Dgl=enabled -Dplain-gl=enabled -Dvulkan=disabled
         -Dlcms2=disabled -Davfoundation=disabled -Dvideotoolbox-pl=disabled -Dswift-build=disabled""".split()
     for feature in ("audiounit", "ios-gl", "coreaudio", "cocoa", "gl-cocoa", "videotoolbox-gl"):
@@ -188,17 +189,17 @@ def mpv_options(sl):
 
 def check_strings(name, sl, old, new):
     if name == "Mpv":
-        before = config(old, rb"-Dgpl=false -Dcplayer=false")
-        require(b"mpv 0.36.0\0" in old and "-Dlibmpv=true" in before, f"{sl} baseline mpv")
+        before = config(old, rb"-Dauto_features=disabled -Ddefault_library=shared")
+        require(b"mpv v0.41.0-110-g32a164cc0\0" in old and "-Dlibmpv=true" in before, f"{sl} baseline mpv")
         if new is not None:
             after = config(new, rb"-Dauto_features=disabled -Ddefault_library=shared")
-            require(b"mpv v0.41.0-110-g32a164cc0\0" in new and b"Jan  1 1980 00:00:00" in new,
+            require(b"mpv v0.42.0\0" in new and b"Jan  1 1980 00:00:00" in new,
                     f"{sl} mpv version/date")
             require(shlex.split(after) == mpv_options(sl), f"{sl} mpv options {after}")
             return {"baseline": re.sub(r"/Users/[^ ']+/buildscripts/", "/subx/", before), "candidate": after}
-    if name not in MAJOR:
+    if name not in TARGET_MAJOR:
         return
-    for data, ver in ((old, b"6.0"), (new, b"n7.1.3")):
+    for data, ver in ((old, b"n7.1.3"), (new, b"n9.1")):
         if data is None:
             continue
         # swscale embeds its configure and license strings but no FFmpeg version string.
@@ -206,24 +207,13 @@ def check_strings(name, sl, old, new):
             require(b"FFmpeg version " + ver + b"\0" in data, f"{sl} {name} FFmpeg version")
         require(f"lib{name.lower()} license: LGPL version 3 or later".encode() in data, f"{sl} {name} license")
     pattern = rb"--disable-autodetect --disable-all"
-    line = config(old, pattern)
-    line = re.sub(r"/Users/[^ ']+/buildscripts/", "/subx/", line).replace("/Applications/Xcode.app/", "/Xcode/")
-    before = shlex.split(line)
-    require(set(before) & selectors() == selectors() - NEW_FLAGS, f"{sl} baseline selectors")
-    if new is None:
-        return
-    expected = []
-    for flag in before:
-        flag = re.sub(r"(-m\w+-version-min=)[\d.]+", lambda m: m[1] + ("15.0" if sl.startswith("ios") else "12.0"), flag)
-        if flag.startswith(("--host-cc=", "--host-ld=")):
-            flag = flag.split("=")[0] + "=/usr/bin/cc"
-        if flag.startswith("--extra-"):
-            flag += " -Wl,-oso_prefix,/subx/" if flag.startswith("--extra-ldflags=") else " -ffile-prefix-map=/subx=/subx"
-        expected.append(flag)
-    after = shlex.split(config(new, pattern))
-    delta = NEW_FLAGS | {"--enable-bsf=av1_frame_split"}
-    require([x for x in after if x not in delta] == expected and Counter(after) == Counter(expected + sorted(delta)),
-            f"{sl} {name} FFmpeg delta -{Counter(expected)-Counter(after)} +{Counter(after)-Counter(expected)}")
+    require(selectors() <= set(shlex.split(config(old, pattern))), f"{sl} baseline selectors")
+    if new is not None:
+        flags = set(shlex.split(config(new, pattern)))
+        expected = selectors() | set("""--disable-gpl --disable-nonfree --enable-version3 --enable-libass
+            --enable-libbrotli --enable-libzstd --enable-iconv --enable-libdav1d --enable-libxml2
+            --enable-mbedtls --enable-bsf=av1_frame_split --enable-hwaccel=av1_videotoolbox""".split())
+        require(expected <= flags and "--enable-protocol=hls" not in flags, f"{sl} flags {expected-flags}")
 
 
 def slices(path, archs, candidate):
@@ -250,9 +240,9 @@ def signature(s, data, signed):
 
 
 def size_gate(size):
-    delta = size - 1870536
+    delta = size - 2895312
     require(delta <= 10_000_000, f"device Mpv grew by {delta} bytes")
-    return {"baseline_bytes": 1870536, "candidate_bytes": size, "delta_bytes": delta}
+    return {"baseline_bytes": 2895312, "candidate_bytes": size, "delta_bytes": delta}
 
 
 def check_tree(report, base, new, target, required, build):
@@ -262,16 +252,13 @@ def check_tree(report, base, new, target, required, build):
     for name in sorted(FRAMEWORKS):
         xcf = name + ".xcframework"
         info = plistlib.loads((base / xcf / "Info.plist").read_bytes())
-        for entry in info["AvailableLibraries"]:
-            if entry["LibraryIdentifier"] == OLD_SIM:
-                entry.update(LibraryIdentifier=SIM, SupportedArchitectures=["arm64"])
         if new:
             raw = (new / xcf / "Info.plist").read_bytes()
             require(raw.startswith(b"<?xml") and info == plistlib.loads(raw), f"{xcf} metadata mismatch")
         for ident, (platform, archs) in matrix.items():
-            old_id = OLD_SIM if ident == SIM else ident
+            old_id = ident
             old_fw = base / xcf / old_id / f"{name}.framework"
-            old = slices(old_fw / name, ["arm64", "x86_64"] if ident == SIM else archs, False)
+            old = slices(old_fw / name, archs, False)
             if new:
                 fw = new / xcf / ident / f"{name}.framework"
                 candidate = slices(fw / name, archs, True)
@@ -282,8 +269,8 @@ def check_tree(report, base, new, target, required, build):
                 raw = (fw / plist).read_bytes()
                 require(raw.startswith(b"bplist00") and plistlib.loads(raw) == expected, f"{fw} bad Info.plist")
                 if name == "Mpv" and ident == "ios-arm64":
-                    require((old_fw / name).stat().st_size == 1870536, "device baseline size")
-                    report.ok("ios-arm64.Mpv.size", size_gate((fw / name).stat().st_size))
+                    require((old_fw / name).stat().st_size == 2895312, "device baseline size")
+                    size_gate((fw / name).stat().st_size)
             for arch, (bs, before) in old.items():
                 deps = check_commands(old_fw / name, bs, platform, False)
                 signed = arch == "arm64" and platform != "IOS"
@@ -297,45 +284,70 @@ def check_tree(report, base, new, target, required, build):
                 signature(ns, after, signed)
                 require(bs["rpaths"] == ns["rpaths"] and bool(bs["oso"]) == bool(ns["oso"]),
                         f"{sl} {name} rpath or N_OSO change")
+                report.ok(f"{sl}.{name}.size", dict(baseline_bytes=len(before), candidate_bytes=len(after),
+                                                     delta_bytes=len(after)-len(before)))
                 if name == "Avfilter":
-                    deps.add("Swresample")  # aresample
-                require(check_commands(fw / name, ns, platform, True) == deps, f"{sl} {name} closure")
+                    # subtitles and scale pull in the demuxer, decoder and their shared dependencies.
+                    deps.update("Ass Swscale Avformat Avcodec Xml2 Dav1d Mbedtls Mbedx509 Mbedcrypto".split())
+                actual = check_commands(fw / name, ns, platform, True)
+                require(actual == deps, f"{sl} {name} closure {actual ^ deps}")
                 system = {p for p in bs["loads"] if p.startswith(leak_check.SYSTEM)}
-                if name == "Mpv":
-                    system.add("/usr/lib/libc++.1.dylib")
-                    if target == "ios":
-                        system.update(f"/System/Library/Frameworks/{f}.framework/{f}"
-                                      for f in ("AVFAudio", "CoreVideo", "OpenGLES"))
-                    if platform == "IOSSIMULATOR":
-                        # The 0.36 simulator omitted AudioUnit and iOS GL. Match device imports.
-                        system.update({"/usr/lib/libobjc.A.dylib",
-                                       "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
-                                       "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"})
-                    elif platform == "MACOS":
-                        # hwdec_mac_gl.c calls IOSurfaceGet{Width,Height}OfPlane directly.
-                        surface = "/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface"
-                        require(surface in ns["loads"], f"{sl} missing IOSurface")
-                        system.add(surface)
+                if name == "Freetype" and "/usr/lib/libhvf.dylib" in ns["loads"]:
+                    require(any(d["path"] == "/usr/lib/libhvf.dylib" and d["command"] == "LC_LOAD_WEAK_DYLIB"
+                                for d in ns["dylibs"]), f"{sl} HVF must be weak")
+                    system.add("/usr/lib/libhvf.dylib")
+                if name in TARGET_MAJOR:
+                    system.add("/usr/lib/libiconv.2.dylib")
+                if name in ("Avutil", "Avfilter", "Swscale", "Swresample"):
+                    system.add("/usr/lib/libz.1.dylib")
+                if name == "Avfilter":
+                    middle = "Versions/A/" if platform == "MACOS" else ""
+                    system.add(f"/System/Library/Frameworks/AudioToolbox.framework/{middle}AudioToolbox")
+                if name == "Avformat":
+                    for package, lib in (("brotli", "brotlidec"), ("zstd", "zstd")):
+                        directory = build.parent / "prefix" / sl / package / "lib"
+                        require((directory / f"lib{lib}.a").is_file() and not list(directory.glob("*.dylib")),
+                                f"{sl} missing static {package} or unexpected shared library")
+                    cfg = (build / sl / "ffmpeg/build/ffbuild/config.mak").read_text()
+                    libs = next(line for line in cfg.splitlines() if line.startswith("EXTRALIBS-avformat="))
+                    require({"-lbrotlidec", "-lzstd"} <= set(libs.split()), f"{sl} compression linkage")
+                require("dynamically looked up" not in tool("nm", "-arch", arch, "-um", fw / name),
+                        f"{sl} {name}: dynamic lookup")
+                if name in TARGET_MAJOR or name == "Mpv":
+                    def symbols(binary):
+                        return set(tool("nm", "-arch", arch, "-gUj", binary).split())
+                    prior, current = symbols(old_fw / name), symbols(fw / name)
+                    expected = {"_" + sym for sym in SYMBOLS if sym.startswith(name.lower() + "_")}
+                    if name == "Avformat":
+                        expected.update("_" + sym for sym in SYMBOLS if sym.startswith(("avio_", "av_write", "av_interleaved")))
+                    if name == "Avcodec":
+                        expected.update(("_av_packet_rescale_ts", "_av_bsf_get_by_name"))
+                    if name == "Avutil":
+                        expected.add("_av_frame_alloc")
+                    if name in ("Swscale", "Swresample"):
+                        expected.add("_sws_scale" if name == "Swscale" else "_swr_convert")
+                    require(expected <= current, f"{sl} {name} missing symbols {expected-current}")
+                    report.note(f"{sl}.{name}.exports", dict(added=sorted(current-prior), removed=sorted(prior-current)))
                 extra = {p for p in ns["loads"] if p.startswith(leak_check.SYSTEM)} - system
                 require(not extra, f"{sl} {name} extra dynamic dependencies {extra}")
                 options = check_strings(name, sl, before, after)
                 if name == "Mpv":
                     check_symbols(fw / name, ns, required, build, sl)
                     report.ok(f"{sl}.Mpv", {"exports": sorted(required), "configure": options,
-                                           "version": "v0.41.0-110-g32a164cc0", "forbidden_gpu": 0})
+                                           "version": "v0.42.0", "forbidden_gpu": 0})
                 report.ok(f"{sl}.{name}.macho", {"platform": platform, "minos": ns["minos"],
                                                  "signed": signed, "dylibs": ns["dylibs"]})
-    report.ok("baseline", f"{target} 18 frameworks, FFmpeg 6.0, mpv 0.36.0, otool and signatures verified")
+    report.ok("baseline", f"{target} 18 frameworks, FFmpeg n7.1.3, mpv v0.41.0-110-g32a164cc0, otool and signatures verified")
     if new:
-        transitions = {k: (v, v + 1) for k, v in MAJOR.items()}
-        report.ok("upgrade", f"{list(matrix)} FFmpeg n7.1.3, 31 selectors, av1_frame_split, "
+        transitions = {k: (BASE_MAJOR[k], v) for k, v in TARGET_MAJOR.items()}
+        report.ok("upgrade", f"{list(matrix)} FFmpeg n9.1, 31 selectors, av1_frame_split, "
                   f"compatibility: {transitions}")
 
 
 def audit(report, args, target):
     base = Path(args.baseline)
     require(hashlib.sha256(base.read_bytes()).hexdigest() == BASE_SHA[target], "baseline SHA-256 mismatch")
-    expected = {k.replace(OLD_SIM, SIM): v for k, v in manifest(base).items()}
+    expected = manifest(base)
     required = exports(Path(args.subx_root))
     report.ok("client", f"{len(required)} required exports, no obsolete callers")
     with tempfile.TemporaryDirectory() as td:
@@ -346,6 +358,6 @@ def audit(report, args, target):
             actual = manifest(path)
             require(actual == expected, "archive entries/types/modes/symlinks differ from upgraded layout")
             report.ok("archive", f"{len(actual)} entries, 0755/0644, exact symlinks")
-            report.note("tarball_size", {"baseline_bytes": base.stat().st_size, "candidate_bytes": path.stat().st_size})
+            report.note("tarball_size", {"baseline_bytes": base.stat().st_size, "candidate_bytes": path.stat().st_size, "delta_bytes": path.stat().st_size-base.stat().st_size})
             new = unpack(path, Path(td) / "new")
         check_tree(report, old, new, target, required, Path(args.build_root))

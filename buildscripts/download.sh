@@ -84,7 +84,7 @@ prepare() {
     case "$pkg" in
         ffmpeg)
             cp wrappers/ffmpeg/meson.options "$dest/"
-            echo "$v_ffmpeg" >"$dest/VERSION" ;;
+            echo "$v_ffmpeg" >"$dest/FF_VERSION" ;;
         mpv) echo "${v_mpv#v}" >"$dest/MPV_VERSION" ;;
     esac
     local i=0
