@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prepare locked, unpatched source snapshots. No build steps run here.
+# Prepare locked, patched source snapshots. No build steps run here.
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 . ./include/depinfo.sh
@@ -79,7 +79,7 @@ prepare() {
     esac
     extract_to "$archive" "$root"
     case "$pkg" in
-        mbedtls|uchardet|libpng|libass|libxml2|ffmpeg) cp "wrappers/$pkg/meson.build" "$dest/" ;;
+        brotli|mbedtls|uchardet|libpng|libass|libxml2|ffmpeg) cp "wrappers/$pkg/meson.build" "$dest/" ;;
     esac
     case "$pkg" in
         ffmpeg)
@@ -93,6 +93,18 @@ prepare() {
         [[ -f $dest/$path/$marker ]] || die "Incomplete $module"
         i=$((i+1))
     done < <(modules "$pkg")
+    # The SDK/Objective-C patch precedes the Cocoa guards.
+    local -a patches=()
+    if [[ $pkg == mpv ]]; then
+        patches=(patches/mpv/mpv-darwin-objc.patch patches/mpv/mpv-cocoa-without-swift.patch)
+    else
+        shopt -s nullglob
+        patches=(patches/"$pkg"/*.patch)
+    fi
+    for f in "${patches[@]}"; do
+        log "Applying $f"
+        patch -p1 -F 0 --batch --forward -d "$dest" <"$f"
+    done
     echo "$hash" >"$dest/.subx-prepared"
     chmod -R a-w "$dest"
 }

@@ -1,6 +1,6 @@
 --- a/libavcodec/videotoolbox.c
 +++ b/libavcodec/videotoolbox.c
-@@ -1177,7 +1177,12 @@
+@@ -1261,7 +1261,12 @@
  #endif
  #if HAVE_KCVPIXELFORMATTYPE_420YPCBCR10BIPLANARVIDEORANGE
      if (depth > 8) {
@@ -15,7 +15,7 @@
  
 --- a/libavutil/hwcontext_videotoolbox.c
 +++ b/libavutil/hwcontext_videotoolbox.c
-@@ -50,6 +50,7 @@
+@@ -51,6 +51,7 @@
      { kCVPixelFormatType_420YpCbCr8PlanarFullRange,     true,  AV_PIX_FMT_YUV420P },
      { kCVPixelFormatType_422YpCbCr8,                    false, AV_PIX_FMT_UYVY422 },
      { kCVPixelFormatType_32BGRA,                        true,  AV_PIX_FMT_BGRA },

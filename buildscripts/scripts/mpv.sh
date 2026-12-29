@@ -4,7 +4,7 @@ set -o pipefail
 OPTIONS=(
 	-Dauto_features=disabled -Ddefault_library=shared -Db_lundef=true
 	-Dgpl=false -Dcplayer=false -Dlibmpv=true -Dbuild-date=true
-	-Dtests=false -Dfuzzers=false -Dlua=disabled
+	-Dtests=false -Dfuzzers=false -Dlua=disabled -Dlibcurl=disabled
 	-Diconv=enabled -Duchardet=enabled -Dzlib=enabled
 	-Dgl=enabled -Dplain-gl=enabled -Dvulkan=disabled -Dlcms2=disabled
 	-Davfoundation=disabled -Dvideotoolbox-pl=disabled -Dswift-build=disabled

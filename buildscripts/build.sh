@@ -25,7 +25,7 @@ usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--target) target="$2"; shift ;;
-	--slice) sel_slices+=("$2"); shift ;;
+	--slice) skip_bundle=1; sel_slices+=("$2"); shift ;;
 	--from) from_pkg="$2"; shift ;;
 	--only) only_pkg="$2"; shift ;;
 	--clean) clean=1 ;;
@@ -56,7 +56,7 @@ for p in "$from_pkg" "$only_pkg"; do
 	[ -z "$p" ] || [[ " ${packages[*]} " == *" $p "* ]] || die "unknown package: $p"
 done
 
-die "Phase 1 sources are unpatched. Integrate the Phase 2 patch set before building."
+
 ./include/host-tools.sh
 setup_host_bin
 ./download.sh

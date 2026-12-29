@@ -1,19 +1,22 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -820,5 +820,6 @@
+@@ -856,6 +856,7 @@
  features += {'audiounit': audiounit['deps'].found() and audiounit['symbol']}
  if features['audiounit']
      dependencies += audiounit['deps']
 +    dependencies += dependency('appleframeworks', modules: ['AVFAudio'])
      sources += files('audio/out/ao_audiounit.m')
  endif
-@@ -1443,4 +1444,5 @@
+ 
+@@ -1479,6 +1480,7 @@
+     get_option('ios-gl').require(darwin))
  features += {'ios-gl': ios_gl}
  if features['ios-gl']
 +    dependencies += dependency('appleframeworks', modules: ['CoreVideo', 'OpenGLES'])
      sources += files('video/out/hwdec/hwdec_ios_gl.m')
  endif
-@@ -1539,29 +1541,10 @@
+ 
+@@ -1576,29 +1578,10 @@
  
  
  # macOS features

@@ -30,7 +30,7 @@ for header in config.h opengl.h; do
 done
 test -z "$(find "$PREFIX" \( -name '*.dylib' -o -name '*.framework' -o -name '*.xcframework' \) -print)"
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
-pkg-config --exact-version=7.365.0 libplacebo
+pkg-config --exact-version=7.387.0 libplacebo
 [ "$(pkg-config --variable=pl_has_opengl libplacebo)" = 1 ]
 [ "$(pkg-config --variable=pl_has_vulkan libplacebo)" = 0 ]
 flags="$(pkg-config --static --libs --cflags libplacebo)"

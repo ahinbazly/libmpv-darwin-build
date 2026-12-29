@@ -128,7 +128,7 @@ sha256_dlg=263a4a3777d9839e34cd41db988310659e0c00eab37beb7aedd30511a460133b
 sources=(mpv ffmpeg libplacebo mbedtls dav1d libass freetype harfbuzz fribidi libxml2 libpng uchardet brotli zstd)
 
 ## Build order (topological)
-packages=(dav1d mbedtls libxml2 fribidi harfbuzz libpng freetype libass uchardet ffmpeg libplacebo mpv)
+packages=(dav1d mbedtls libxml2 fribidi harfbuzz libpng freetype libass uchardet brotli zstd ffmpeg libplacebo mpv)
 
 ## Direct dependencies
 dep_dav1d=()
@@ -138,9 +138,11 @@ dep_fribidi=()
 dep_harfbuzz=()
 dep_libpng=()
 dep_freetype=(harfbuzz libpng)
+dep_brotli=()
+dep_zstd=()
 dep_libass=(fribidi harfbuzz freetype)
 dep_uchardet=()
-dep_ffmpeg=(mbedtls dav1d libxml2)
+dep_ffmpeg=(mbedtls dav1d libxml2 libass brotli zstd)
 dep_libplacebo=()
 dep_mpv=(libplacebo ffmpeg uchardet libass)
 

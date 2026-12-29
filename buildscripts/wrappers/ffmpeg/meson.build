@@ -1,6 +1,6 @@
 # https://mesonbuild.com/External-Project-module.html
 
-project('ffmpeg', 'c', 'cpp', 'objc')
+project('ffmpeg', 'c', 'cpp', 'objc', meson_version: '>=1.3')
 
 mod = import('unstable-external_project')
 
@@ -40,6 +40,11 @@ disable_all_options = [
 
 common_options = [
     '--prefix=@PREFIX@',
+    '--disable-gpl',
+    '--disable-nonfree',
+    '--enable-iconv',
+    # With autodetection off n9.1 probes libc only. Darwin uses SDK libiconv.
+    '--extra-libs=-liconv',
     '--enable-small', # reduce libs size
     '--enable-optimizations',
     '--enable-shared',
@@ -56,8 +61,6 @@ common_options = [
     '--enable-swscale',
     '--enable-avfilter',
 
-    # '--enable-gpl', # uncomment it to include GPL code
-    # '--enable-nonfree', # uncomment it to include unredistributable code
 ]
 
 audio_common_options = [
@@ -158,7 +161,6 @@ audio_default_options = [
     '--enable-protocol=ffrtmphttp',
     '--enable-protocol=file',
     '--enable-protocol=ftp',
-    '--enable-protocol=hls',
     '--enable-protocol=http',
     '--enable-protocol=httpproxy',
     '--enable-protocol=https',
@@ -171,7 +173,6 @@ audio_default_options = [
     '--enable-protocol=subfile',
     '--enable-protocol=tcp',
     '--enable-protocol=tls',
-    # '--enable-protocol=srt', # WARNING: Option --enable-protocol=srt did not match anything
 
     # filters
     '--enable-filter=overlay',
@@ -236,7 +237,6 @@ video_default_options = [
     '--enable-parser=h263',
     '--enable-parser=h264',
     '--enable-parser=hevc',
-    # '--enable-parser=mpeg4', # WARNING: Option --enable-parser=mpeg4 did not match anything
     '--enable-parser=mpeg4video',
     '--enable-parser=mpegvideo',
     '--enable-parser=vc1', # subx2
@@ -250,7 +250,6 @@ video_default_options = [
     '--enable-demuxer=data',
     '--enable-demuxer=flv',
     '--enable-demuxer=hls',
-    # '--enable-demuxer=latm', # WARNING: Option --enable-demuxer=latm did not match anything
     '--enable-demuxer=live_flv',
     '--enable-demuxer=loas',
     '--enable-demuxer=m4v',
@@ -260,7 +259,6 @@ video_default_options = [
     '--enable-demuxer=mpegvideo',
     '--enable-demuxer=hevc',
     '--enable-demuxer=rtsp',
-    # '--enable-demuxer=mpeg4', # WARNING: Option --enable-demuxer=mpeg4 did not match anything
     '--enable-demuxer=mjpeg',
     '--enable-demuxer=avi',
     '--enable-demuxer=av1',
@@ -282,6 +280,24 @@ video_default_options = [
     '--enable-demuxer=scc', # subx2
     '--enable-demuxer=sami', # subx2
     '--enable-demuxer=microdvd', # subx2
+
+    # 0.42.subx.3.0 playback and Layer 2
+    '--enable-libass',
+    '--enable-libbrotli',
+    '--enable-libzstd',
+    '--enable-decoder=aac',
+    '--enable-decoder=vvc,apv,prores_raw',
+    '--enable-parser=vvc,apv,prores_raw',
+    '--enable-demuxer=vvc,apv,h264',
+    '--enable-filter=dynaudnorm,loudnorm,acompressor,pan,bwdif',
+    '--enable-filter=silencedetect,atempo,aformat,volume,alimiter',
+    '--enable-encoder=subrip,srt,pcm_s16le,mpeg4,aac,mjpeg,ass,webvtt,movtext',
+    '--enable-muxer=srt,wav,mp4,matroska,ipod,image2,ass,webvtt',
+    '--enable-demuxer=image2,image_png_pipe',
+    '--enable-bsf=aac_adtstoasc',
+    '--enable-filter=ass,subtitles,scale,format,setpts,asetpts,trim,atrim',
+    '--enable-encoder=h264_videotoolbox',
+    '--enable-hwaccel=av1_videotoolbox',
 
     # hwaccels
     '--enable-hwaccel=h263_videotoolbox',
@@ -367,15 +383,15 @@ p = mod.add_project('configure',
         '--target-os=@0@'.format(host_machine.system()),
         '--arch=@0@'.format(host_machine.cpu_family()),
 
-        '--nm=@0@'.format(nm.path()),
-        '--ar=@0@'.format(ar.path()),
+        '--nm=@0@'.format(nm.full_path()),
+        '--ar=@0@'.format(ar.full_path()),
         '--as=@0@'.format(''.join(c.cmd_array())),
-        '--strip=@0@'.format(strip.path()),
+        '--strip=@0@'.format(strip.full_path()),
         '--cc=@0@'.format(''.join(c.cmd_array())),
         '--cxx=@0@'.format(''.join(cpp.cmd_array())),
         '--objcc=@0@'.format(''.join(objc.cmd_array())),
         '--ld=@0@'.format(''.join(c.cmd_array())),
-        '--pkg-config=@0@'.format(pkg_config.path()),
+        '--pkg-config=@0@'.format(pkg_config.full_path()),
 
         # Apple’s driver resolves the native SDK for FFmpeg’s host-only C11 tools.
         '--host-cc=/usr/bin/cc',

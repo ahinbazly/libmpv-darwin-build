@@ -14,6 +14,13 @@ meson setup "$BUILD" "$SRC" \
 	-Dvariant=video \
 	-Dflavor=default |
 	tee "$BUILD.configure.log"
+# Preserve the actual target config before normalizing diagnostic strings.
+mkdir -p "$BUILD/audit"
+cp "$BUILD/build/config.h" "$BUILD/build/config_components.h" "$BUILD/audit/"
+if grep -F 'did not match anything' "$BUILD.configure.log"; then exit 1; fi
+for flag in 'GPL 0' 'NONFREE 0' 'VERSION3 1' 'ICONV 1'; do
+    grep -qx "#define CONFIG_$flag" "$BUILD/build/config.h"
+done
 # Rewrite generated diagnostic/install strings only, after setup and before compilation.
 python3 "$BS_DIR/verify/leak_check.py" --normalize-config "$BUILD/build/config.h"
 meson compile -vC "$BUILD" "$(basename "$SRC")" -j "$JOBS"
