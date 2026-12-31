@@ -96,7 +96,7 @@ prepare() {
     # The SDK/Objective-C patch precedes the Cocoa guards.
     local -a patches=()
     if [[ $pkg == mpv ]]; then
-        patches=(patches/mpv/mpv-darwin-objc.patch patches/mpv/mpv-cocoa-without-swift.patch)
+        patches=(patches/mpv/mpv-darwin-objc.patch patches/mpv/mpv-cocoa-without-swift.patch patches/mpv/mpv-video-cache-continuation-refresh.patch)
     else
         shopt -s nullglob
         patches=(patches/"$pkg"/*.patch)

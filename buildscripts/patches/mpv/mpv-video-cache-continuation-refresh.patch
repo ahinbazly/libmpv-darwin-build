@@ -1,0 +1,447 @@
+diff --git a/demux/demux.c b/demux/demux.c
+index 296993b..408920a 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -228,6 +228,9 @@ struct demux_internal {
+     // avoid a redundant initial seek after enabling streams. We could just
+     // allow it, but to avoid buggy seeking affecting normal playback, we don't.
+     bool after_seek;
++    // Pending or just executed cache-tail seek with video disabled. The
++    // physical position does not correspond to the playback reader.
++    bool audio_cache_resume;
+     // Set in addition to after_seek if we think we seeked to the start of the
+     // file (or if the demuxer was just opened).
+     bool after_seek_to_start;
+@@ -1782,6 +1785,22 @@ static void add_index_entry(struct demux_queue *queue, struct demux_packet *dp,
+     };
+ }
+ 
++// Resume physical reads at the cache tail, skipping the overlap on each
++// selected stream. Remember audio-only continuations across execute_seek().
++static void resume_cache(struct demux_internal *in, double end)
++{
++    in->seeking = true;
++    in->seek_flags = SEEK_HR;
++    in->seek_pts = end - 1.0;
++    in->audio_cache_resume = true;
++    for (int n = 0; n < in->num_streams; n++) {
++        struct demux_stream *ds = in->streams[n]->ds;
++        ds->refreshing = ds->selected;
++        if (ds->selected && ds->type == STREAM_VIDEO)
++            in->audio_cache_resume = false;
++    }
++}
++
+ // Check whether the next range in the list is, and if it appears to overlap,
+ // try joining it into a single range.
+ static void attempt_range_joining(struct demux_internal *in)
+@@ -1938,9 +1957,6 @@ static void attempt_range_joining(struct demux_internal *in)
+             add_index_entry(q1, e->pkt, e->pts);
+         }
+         free_index(q2);
+-
+-        // For moving demuxer position.
+-        ds->refreshing = ds->selected;
+     }
+ 
+     for (int n = 0; n < next->num_metadata; n++) {
+@@ -1952,9 +1968,7 @@ static void attempt_range_joining(struct demux_internal *in)
+     update_seek_ranges(current);
+ 
+     // Move demuxing position to after the current range.
+-    in->seeking = true;
+-    in->seek_flags = SEEK_HR;
+-    in->seek_pts = next->seek_end - 1.0;
++    resume_cache(in, next->seek_end);
+ 
+     MP_VERBOSE(in, "ranges joined!\n");
+ 
+@@ -2163,6 +2177,9 @@ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+ 
+     struct demux_internal *in = ds->in;
+ 
++    // An in-flight packet predating a queued seek will be discarded below.
++    if (!in->seeking)
++        in->audio_cache_resume = false;
+     in->after_seek = false;
+     in->after_seek_to_start = false;
+ 
+@@ -2424,6 +2441,7 @@ static bool read_packet(struct demux_internal *in)
+     // for disk or network I/O can take time.
+     in->reading = true;
+     in->nav_pump = false;
++    in->audio_cache_resume = false;
+     in->after_seek = false;
+     in->after_seek_to_start = false;
+     mp_mutex_unlock(&in->lock);
+@@ -3813,6 +3831,7 @@ void demux_flush(demuxer_t *demuxer)
+     }
+     in->eof = false;
+     in->seeking = false;
++    in->audio_cache_resume = false;
+     mp_mutex_unlock(&in->lock);
+ }
+ 
+@@ -4033,20 +4052,7 @@ static void execute_cache_seek(struct demux_internal *in,
+     // there as well, because reader and demuxer queue must be the same.
+     if (in->current_range != range) {
+         switch_current_range(in, range);
+-
+-        in->seeking = true;
+-        in->seek_flags = SEEK_HR;
+-        in->seek_pts = range->seek_end - 1.0;
+-
+-        // When new packets are being appended, they could overlap with the old
+-        // range due to demuxer seek imprecisions, or because the queue contains
+-        // packets past the seek target but before the next seek target. Don't
+-        // append them twice, instead skip them until new packets are found.
+-        for (int n = 0; n < in->num_streams; n++) {
+-            struct demux_stream *ds = in->streams[n]->ds;
+-
+-            ds->refreshing = ds->selected;
+-        }
++        resume_cache(in, range->seek_end);
+ 
+         MP_VERBOSE(in, "resuming demuxer to end of cached range\n");
+     }
+@@ -4136,6 +4142,7 @@ static bool queue_seek(struct demux_internal *in, double seek_pts, int flags,
+         switch_to_fresh_cache_range(in);
+ 
+         in->seeking = true;
++        in->audio_cache_resume = false;
+         in->seek_flags = flags;
+         in->seek_pts = seek_pts;
+     }
+@@ -4226,6 +4233,11 @@ static void initiate_refresh_seek(struct demux_internal *in,
+             ds_clear_reader_queue_state(ds);
+             clear_queue(ds->queue);
+ 
++            // A cache-tail boundary is meaningless after clearing the queue.
++            // In particular, don't drop the first unread lazy subtitle.
++            if (in->audio_cache_resume)
++                ds->refreshing = false;
++
+             // Streams which didn't have any packets yet will return all packets,
+             // other streams return packets only starting from the last position.
+             if (ds->selected && (ds->last_ret_pos != -1 ||
+@@ -4247,12 +4259,13 @@ static void initiate_refresh_seek(struct demux_internal *in,
+     MP_VERBOSE(in, "refresh seek to %f\n", start_ts);
+     in->seeking = true;
+     in->seek_flags = SEEK_HR;
++    in->audio_cache_resume = false;
+     in->seek_pts = start_ts;
+ }
+ 
+ // Called locked.
+ static void refresh_track(struct demux_internal *in, struct sh_stream *stream,
+-                          double ref_pts)
++                          double ref_pts, bool newly_selected)
+ {
+     struct demux_stream *ds = stream->ds;
+     ref_pts = MP_ADD_PTS(ref_pts, -in->ts_offset);
+@@ -4262,12 +4275,13 @@ static void refresh_track(struct demux_internal *in, struct sh_stream *stream,
+     // Avoid refresh seek for video streams except when immediately after a seek
+     // to ensure a correct seek position.
+     bool avoid_refresh = false;
++    bool buffered_audio = false;
+     for (int n = 0; n < in->num_streams; n++) {
+         struct demux_stream *ds_n = in->streams[n]->ds;
+-        if (ds_n->type == STREAM_VIDEO && ds_n->selected) {
++        if (ds_n->type == STREAM_VIDEO && ds_n->selected)
+             avoid_refresh = true;
+-            break;
+-        }
++        if (ds_n->type == STREAM_AUDIO && ds_n->eager && ds_n->reader_head)
++            buffered_audio = true;
+     }
+     avoid_refresh = avoid_refresh && !(in->after_seek && !in->after_seek_to_start);
+     // Allow refresh seek for non-video streams, even if no packets have
+@@ -4277,7 +4291,16 @@ static void refresh_track(struct demux_internal *in, struct sh_stream *stream,
+     // - If cache is enabled and a seek causes some new data to be cached, the demuxer
+     //   is sought to the end of cache after cache joining. Switching track immediately
+     //   after this also causes the same problem.
+-    if (!in->after_seek || (ds->type != STREAM_VIDEO && !avoid_refresh)) {
++
++    // The audio reader can be far behind the cache tail. Without a refill,
++    // buffered audio alone can exhaust max_bytes and force empty video EOF.
++    // initiate_refresh_seek checks the playback reference and seekability.
++    bool restore_video = newly_selected && in->audio_cache_resume &&
++        ds->type == STREAM_VIDEO && ds->eager && !ds->still_image &&
++        !ds->queue->head && buffered_audio && !in->back_demuxing;
++    if (!in->after_seek || restore_video ||
++        (ds->type != STREAM_VIDEO && !avoid_refresh))
++    {
+         MP_VERBOSE(in, "refresh track %d (%s)\n", stream->index,
+                    stream_type_name(ds->type));
+         initiate_refresh_seek(in, ds, ref_pts);
+@@ -4296,7 +4319,7 @@ static bool select_track(struct demux_internal *in,
+     update_stream_selection_state(in, ds);
+     in->tracks_switched = true;
+     if (ds->selected)
+-        refresh_track(in, stream, ref_pts);
++        refresh_track(in, stream, ref_pts, true);
+     return true;
+ }
+ 
+@@ -4377,7 +4400,7 @@ void demuxer_refresh_track(struct demuxer *demuxer, struct sh_stream *stream,
+     mp_mutex_lock(&in->lock);
+     if (ds->selected) {
+         update_stream_selection_state(in, ds);
+-        refresh_track(in, stream, ref_pts);
++        refresh_track(in, stream, ref_pts, false);
+     }
+     mp_mutex_unlock(&in->lock);
+ }
+diff --git a/test/libmpv-test-video-cache-refresh.c b/test/libmpv-test-video-cache-refresh.c
+new file mode 100644
+index 0000000..dcb2da3
+--- /dev/null
++++ b/test/libmpv-test-video-cache-refresh.c
+@@ -0,0 +1,228 @@
++// Synthetic interleaved packets, real demux cache, seeks and reader heads.
++// Run synchronously so no sleeps, decoder or external media are needed.
++#include "demux/demux.c"
++#include "player/client.h"
++
++enum { VIDEO, PGS, AUDIO, COUNT };
++struct source {
++    int cursor;
++    int video_end;
++};
++
++static int open_source(struct demuxer *d, enum demux_check check)
++{
++    struct source *s = d->priv = talloc_zero(d, struct source);
++    s->video_end = 35;
++    demux_add_sh_stream(d, demux_alloc_sh_stream(STREAM_VIDEO));
++    struct sh_stream *sub = demux_alloc_sh_stream(STREAM_SUB);
++    sub->codec->codec = "hdmv_pgs_subtitle";
++    demux_add_sh_stream(d, sub);
++    demux_add_sh_stream(d, demux_alloc_sh_stream(STREAM_AUDIO));
++    return 0;
++}
++
++static void seek_source(struct demuxer *d, double pts, int flags)
++{
++    struct source *s = d->priv;
++    s->cursor = (int)pts * COUNT;
++}
++
++static bool read_source(struct demuxer *d, struct demux_packet **out)
++{
++    struct source *s = d->priv;
++    int pos = s->cursor++;
++    int t = pos / COUNT;
++    if (t >= 35)
++        return false;
++    if (pos % COUNT == VIDEO && t >= s->video_end)
++        return true;
++    struct demux_packet *p = *out = new_demux_packet(d->packet_pool, 64);
++    p->stream = pos % COUNT;
++    p->pts = p->dts = t;
++    p->pos = pos;
++    p->keyframe = true;
++    return true;
++}
++
++static void take(struct sh_stream *sh, int pts)
++{
++    struct demux_packet *p = NULL;
++    mp_require(dequeue_packet(sh->ds, MP_NOPTS_VALUE, &p) == 1);
++    mp_require(p->pts == pts);
++    talloc_free(p);
++}
++
++enum scenario {
++    CACHED_JOIN, PHYSICAL_JOIN, SWITCH_ONLY, RAPID, INITIAL, STILL, COVER,
++    NONSEEKABLE, PARTIAL, BACKWARD, END, UNRELIABLE, SHORT_VIDEO, PENDING,
++};
++
++static bool run(mpv_handle *mp, enum scenario mode)
++{
++    static const struct demuxer_desc desc = {
++        .name = "fixture", .desc = "fixture", .open = open_source,
++        .seek = seek_source, .read_packet = read_source,
++    };
++    struct parent_stream_info info = {
++        .seekable = true, .cancel = mp_cancel_new(NULL), .filename = "fixture",
++    };
++    struct demuxer_params params = {.disable_timeline = true};
++    struct demuxer *d = open_given_type(mp_client_get_global(mp),
++        mp_client_get_log(mp), &desc, NULL, &info, &params, DEMUX_CHECK_FORCE);
++    mp_require(d);
++    struct demux_internal *in = d->in;
++    struct source *s = in->d_thread->priv;
++    struct sh_stream *v = in->streams[VIDEO], *a = in->streams[AUDIO];
++    struct sh_stream *sub = in->streams[PGS];
++    bool ok = true;
++    mp_mutex_lock(&in->lock);
++    in->seekable_cache = true;
++    in->min_secs = 100;
++    struct demux_packet *sample = new_demux_packet(d->packet_pool, 64);
++    uint64_t limit = 36 * demux_packet_estimate_total_size(sample);
++    talloc_free(sample);
++    in->max_bytes = limit;
++    in->max_bytes_bw = 10 * limit;
++    select_track(in, v, MP_NOPTS_VALUE, true);
++    select_track(in, a, MP_NOPTS_VALUE, true);
++    select_track(in, sub, MP_NOPTS_VALUE, true);
++    select_track(in, v, 10, false);
++    mp_require(!sub->ds->eager && !in->seeking);
++
++    // Cache [10,15] and [20,34] separately. Each fits, their union doesn't.
++    if (mode != PHYSICAL_JOIN) {
++        mp_require(queue_seek(in, 10, SEEK_HR, true));
++        if (mode == INITIAL) {
++            select_track(in, v, 10, true);
++            mp_require(!in->seeking && in->low_level_seeks == 1);
++            goto done;
++        }
++        in->reading = true;
++        while (s->cursor < 16 * COUNT)
++            mp_require(read_packet(in));
++    }
++    mp_require(queue_seek(in, 20, SEEK_HR, true));
++    in->reading = true;
++    while (!in->eof)
++        mp_require(read_packet(in));
++    mp_require(in->current_range->is_eof && !in->warned_queue_overflow);
++    mp_require(queue_seek(in, 12, SEEK_HR, true));
++    mp_require(s->cursor == (mode == PHYSICAL_JOIN ? 12 : 13) * COUNT);
++    if (mode != SWITCH_ONLY) {
++        in->reading = true;
++        while (!in->seeking)
++            mp_require(read_packet(in));
++        mp_require(in->num_ranges == 1 && in->current_range->is_eof);
++        if (mode != PENDING) {
++            execute_seek(in);
++            mp_require(s->cursor == 33 * COUNT);
++        }
++    }
++    mp_require(!v->ds->selected && !v->ds->queue->head);
++    mp_require(in->after_seek || mode == PENDING);
++    take(a, 12);
++    bool prior_sub = mode == CACHED_JOIN;
++    if (prior_sub)
++        take(sub, 12);
++    if (mode != SWITCH_ONLY)
++        mp_require(get_forward_buffered_bytes(a->ds) +
++                   get_forward_buffered_bytes(sub->ds) >= limit);
++
++    if (mode == STILL)
++        v->still_image = true;
++    if (mode == COVER)
++        v->attached_picture = talloc_steal(v, new_demux_packet(d->packet_pool, 64));
++    if (mode == NONSEEKABLE)
++        in->d_thread->seekable = false;
++    if (mode == PARTIAL)
++        in->d_thread->partially_seekable = true;
++    if (mode == BACKWARD)
++        in->back_demuxing = true;
++    if (mode == UNRELIABLE)
++        a->ds->queue->correct_pos = a->ds->queue->correct_dts = false;
++    if (mode == END) {
++        for (int t = 13; t < 35; t++)
++            take(a, t);
++    }
++    int seeks = in->low_level_seeks;
++    select_track(in, v, 12.5, true);
++    if (mode >= STILL && mode <= UNRELIABLE) {
++        mp_require(!in->seeking && in->low_level_seeks == seeks);
++        goto done;
++    }
++    if (!in->seeking && mode != SWITCH_ONLY) {
++        in->reading = true;
++        mp_require(!read_packet(in));
++        struct demux_packet *p = NULL;
++        mp_require(dequeue_packet(v->ds, MP_NOPTS_VALUE, &p) == -1);
++        mp_require(in->warned_queue_overflow && v->ds->lazy_eof && !in->eof);
++        fprintf(stderr, "%s join: empty video, overflow-induced EOF before refill\n",
++                mode == PHYSICAL_JOIN ? "physical" : "cached");
++        ok = false;
++        goto done;
++    }
++    mp_require(in->seeking && in->seek_flags == SEEK_HR && in->seek_pts == 11);
++    mp_require(in->max_bytes == limit);
++    mp_require(mode == SWITCH_ONLY || !in->total_bytes);
++    mp_require(!get_forward_buffered_bytes(a->ds));
++    mp_require(!get_forward_buffered_bytes(sub->ds));
++    mp_require(!select_track(in, v, 7, true) && in->seek_pts == 11);
++    if (mode == RAPID) {
++        mp_require(queue_seek(in, 5, SEEK_HR, true));
++        mp_require(!in->seeking && s->cursor == 5 * COUNT);
++        in->reading = true;
++        mp_require(read_packet(in));
++        take(v, 5);
++        mp_require(in->low_level_seeks == seeks + 1);
++        goto done;
++    }
++    execute_seek(in);
++    mp_require(in->low_level_seeks == seeks + 1 && s->cursor == 11 * COUNT);
++    in->reading = true;
++    if (mode == SHORT_VIDEO) {
++        s->video_end = 10;
++        while (!in->eof) {
++            mp_require(read_packet(in));
++            if (a->ds->reader_head)
++                take(a, a->ds->reader_head->pts);
++        }
++        struct demux_packet *p = NULL;
++        mp_require(dequeue_packet(v->ds, MP_NOPTS_VALUE, &p) == -1);
++        mp_require(!v->ds->lazy_eof && !in->seeking);
++    } else {
++        while (s->cursor < 17 * COUNT)
++            mp_require(read_packet(in));
++        mp_require(!v->ds->eof && !sub->ds->eager);
++        take(v, 11);
++        take(v, 12);
++        take(a, 13);
++        take(a, 14);
++        take(sub, prior_sub ? 13 : 11);
++        // A subsequent ordinary seek must find real video in the rebuilt range.
++        mp_require(queue_seek(in, 13, SEEK_HR, true));
++        mp_require(in->low_level_seeks == seeks + 1);
++        take(v, 13);
++    }
++    mp_require(!in->warned_queue_overflow && !in->seeking);
++done:
++    mp_mutex_unlock(&in->lock);
++    demux_free(d);
++    talloc_free(info.cancel);
++    return ok;
++}
++
++int main(void)
++{
++    mpv_handle *mp = mpv_create();
++    mp_require(mp);
++    bool ok = run(mp, CACHED_JOIN);
++    ok &= run(mp, PHYSICAL_JOIN);
++    if (ok) {
++        for (int i = SWITCH_ONLY; i <= PENDING; i++)
++            mp_require(run(mp, i));
++        puts("PASS: cached and physical joins, range switch, reader boundaries, "
++             "PGS, supersession, startup, seekability, reverse, images and EOF");
++    }
++    mpv_terminate_destroy(mp);
++    return ok ? 0 : 1;
++}
+diff --git a/test/meson.build b/test/meson.build
+index 994dc68..2cccf4e 100644
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -224,3 +224,14 @@ if refdir != ''
+         test('scale-zimg', scale_zimg, args: [refdir, outdir], suite: 'ffmpeg')
+     endif
+ endif
++
++# The fixture includes demux.c for deterministic stepping under its lock.
++# Link the remaining objects on demand without exporting private libmpv APIs.
++if not meson.is_cross_build()
++    cache_core = static_library('cache-test-core',
++        objects: libmpv.extract_all_objects(recursive: true))
++    cache_test = executable('libmpv-test-video-cache-refresh',
++        'libmpv-test-video-cache-refresh.c', include_directories: [incdir, incdir_public],
++        dependencies: dependencies, link_with: cache_core)
++    test('libmpv-test-video-cache-refresh', cache_test, suite: 'libmpv')
++endif
